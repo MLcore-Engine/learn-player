@@ -132,7 +132,8 @@ const useVideoJsPlayer = <TInfo = unknown>({
         console.error('Video.js错误:', err);
       };
       const handleTimeUpdate = () => {
-        const s = Math.floor((player as unknown as { currentTime: () => number }).currentTime());
+        // 传原始浮点秒，避免字幕边界被 Math.floor 拖慢最多 1 秒
+        const s = (player as unknown as { currentTime: () => number }).currentTime();
         if (onTimeUpdateRef.current) {
           onTimeUpdateRef.current(s);
         }

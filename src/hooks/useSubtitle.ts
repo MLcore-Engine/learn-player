@@ -2,9 +2,12 @@ import { useState, useEffect, useCallback } from 'react';
 import { useVideo } from '../contexts/AppContext';
 import { ipcClient } from '../services/ipcClient';
 
-// 字幕条目的最小形态（主进程 loadSubtitle 解析 srt/vtt 后 push 的对象）
+// 字幕条目的最小形态。主进程 loadSubtitle 已把 subtitle.parseSync 的原始输出
+// （毫秒、嵌套在 data 里）归一化为扁平结构：start/end 为秒，已过滤非法项并按 start 升序。
 export interface SubtitleCue {
+  /** 起始时间（秒） */
   start: number;
+  /** 结束时间（秒，开区间语义） */
   end: number;
   text: string;
 }

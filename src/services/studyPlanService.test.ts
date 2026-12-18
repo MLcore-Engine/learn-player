@@ -72,7 +72,7 @@ beforeEach(() => {
     { original_text: 'nucleus' }
   ]);
   mockIpc.saveStudyPlan.mockResolvedValue({ success: true });
-  mockResolve.mockResolvedValue({ apiKey: 'k', apiUrl: 'https://api.stepfun.com/v1/chat/completions', model: 'step-2-mini', source: { apiKey: 'store', modelUrl: 'store' } });
+  mockResolve.mockResolvedValue({ apiKey: 'k', apiUrl: 'https://api.stepfun.com/v1/chat/completions', model: 'step-3.5-flash', source: { apiKey: 'store', modelUrl: 'store' } });
 });
 
 describe('studyPlanService.generateStudyPlan', () => {
@@ -100,7 +100,7 @@ describe('studyPlanService.generateStudyPlan', () => {
 
     expect(result.source).toBe('ai');
     expect(result.plan.source).toBe('ai');
-    expect(result.plan.model).toBe('step-2-mini');
+    expect(result.plan.model).toBe('step-5');
     expect(result.plan.dailyFocus).toHaveLength(7);
     expect(result.plan.recommendations).toHaveLength(2);
     expect(result.planText).toContain('AI 智能生成');
@@ -109,10 +109,44 @@ describe('studyPlanService.generateStudyPlan', () => {
     expect(result.planText).toContain('坚持就是胜利');
     // 上下文应被采集并传给模型
     const request = mockIpc.performAIRequest.mock.calls[0][0];
-    expect(request.model).toBe('step-2-mini');
+    expect(request.model).toBe('step-5');
+    expect(request.max_tokens).toBeGreaterThanOrEqual(4096);
+    // step-5 on the StepFun endpoint must stay fast: reasoning_effort=low.
+    expect(request.reasoning_effort).toBe('low');
+    expect(request.response_format).toBeUndefined();
     expect(request.messages[1].content).toContain('当前到期待复习: 3');
     expect(request.messages[1].content).toContain('glimpse');
     expect(mockIpc.saveStudyPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('ai 模式：跳过无效前置对象并修复尾逗号', async () => {
+    mockIpc.performAIRequest.mockResolvedValue({
+      success: true,
+      data: {
+        choices: [{
+          message: {
+            content: '说明：{不是 JSON}\n' + JSON.stringify(VALID_AI_PAYLOAD).replace(/}$/, ',\n}')
+          }
+        }]
+      }
+    });
+
+    const result = await studyPlanService.generateStudyPlan({ days: 7, source: 'ai' });
+    expect(result.source).toBe('ai');
+    expect(result.plan.weeklyGoal).toContain('7 天内');
+  });
+
+  it('ai 模式：options.model 覆盖默认在架模型', async () => {
+    mockIpc.performAIRequest.mockResolvedValue(aiOk(VALID_AI_PAYLOAD));
+
+    const result = await studyPlanService.generateStudyPlan({
+      days: 7,
+      source: 'ai',
+      model: 'step-3.7-flash'
+    });
+
+    expect(result.plan.model).toBe('step-3.7-flash');
+    expect(mockIpc.performAIRequest.mock.calls[0][0].model).toBe('step-3.7-flash');
   });
 
   it('ai 模式：模型输出带 markdown 代码围栏时仍能解析', async () => {
@@ -145,6 +179,20 @@ describe('studyPlanService.generateStudyPlan', () => {
     expect(result.source).toBe('template');
     expect(result.fallbackReason).toContain('解析模型 JSON 失败');
     expect(result.planText).toContain('建议行动');
+  });
+
+  it('ai 模式：只有 reasoning 而 content 为空时回退模板', async () => {
+    mockIpc.performAIRequest.mockResolvedValue({
+      success: true,
+      data: {
+        message: { content: null, reasoning: '内部推理，不是计划' },
+        choices: [{ message: { content: null } }]
+      }
+    });
+
+    const result = await studyPlanService.generateStudyPlan({ days: 7, source: 'ai' });
+    expect(result.source).toBe('template');
+    expect(result.fallbackReason).toContain('模型返回为空');
   });
 
   it('ai 模式：模型返回空内容时回退模板', async () => {

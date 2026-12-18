@@ -8,7 +8,8 @@ import type {
   SaveStoryPayload,
   GenerateTTSResult
 } from '../types/story';
-import { DEFAULT_TTS_MODEL, DEFAULT_TTS_VOICE } from '../types/story';
+import { DEFAULT_CHAT_MODEL, DEFAULT_TTS_MODEL, DEFAULT_TTS_VOICE } from '../types/story';
+import { withReasoningEffort } from './reasoning';
 
 export interface GenerateStoryTextOptions {
   words: string[];
@@ -29,7 +30,7 @@ export interface GeneratedStoryText {
 
 interface StreamEvent {
   requestId?: string;
-  type?: 'delta' | 'complete' | 'error';
+  type?: 'delta' | 'complete' | 'error' | 'heartbeat';
   content?: string;
   message?: string;
 }
@@ -78,46 +79,116 @@ const stripJsonFences = (s: string): string => {
   return fenced ? fenced[1] : trimmed;
 };
 
-/** 从任意文本里抽第一段看起来是 JSON 对象的片段，容错模型在 JSON 前后加了描述文字。 */
-const extractFirstJsonObject = (s: string): string => {
-  const cleaned = stripJsonFences(s);
-  const start = cleaned.indexOf('{');
-  if (start < 0) return cleaned;
-  let depth = 0;
+/** 提取完整 JSON 对象候选，允许模型在前后添加说明或代码围栏。 */
+const extractJsonCandidates = (s: string): string[] => {
+  const cleaned = stripJsonFences(s).replace(/^\uFEFF/, '').trim();
+  const candidates: string[] = [cleaned];
+  let searchFrom = 0;
+  while (searchFrom < cleaned.length && candidates.length < 64) {
+    const start = cleaned.indexOf('{', searchFrom);
+    if (start < 0) break;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < cleaned.length; i++) {
+      const ch = cleaned[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+      } else {
+        if (ch === '"') inStr = true;
+        else if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) {
+            candidates.push(cleaned.slice(start, i + 1));
+            break;
+          }
+        }
+      }
+    }
+    searchFrom = start + 1;
+  }
+  return candidates;
+};
+
+/** 修复尾逗号和字符串内裸换行； reasoning 字段不会被当作正文解析。 */
+const repairJsonSyntax = (text: string): string => {
+  let result = '';
   let inStr = false;
   let esc = false;
-  for (let i = start; i < cleaned.length; i++) {
-    const ch = cleaned[i];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
     if (inStr) {
-      if (esc) esc = false;
-      else if (ch === '\\') esc = true;
-      else if (ch === '"') inStr = false;
+      if (esc) {
+        result += ch;
+        esc = false;
+      } else if (ch === '\\') {
+        result += ch;
+        esc = true;
+      } else if (ch === '"') {
+        result += ch;
+        inStr = false;
+      } else if (ch === '\n') {
+        result += '\\n';
+      } else if (ch === '\r') {
+        result += '\\r';
+      } else if (ch === '\t') {
+        result += '\\t';
+      } else {
+        result += ch;
+      }
+    } else if (ch === '"') {
+      result += ch;
+      inStr = true;
+    } else if (ch === ',' && /^\s*[}\]]/.test(text.slice(i + 1))) {
+      continue;
     } else {
-      if (ch === '"') inStr = true;
-      else if (ch === '{') depth++;
-      else if (ch === '}') {
-        depth--;
-        if (depth === 0) return cleaned.slice(start, i + 1);
+      result += ch;
+    }
+  }
+  return result;
+};
+
+const parseStoryJson = (text: string): { title?: string; body_en?: string; body_zh?: string } => {
+  let lastError: unknown;
+  for (const candidate of extractJsonCandidates(text)) {
+    for (const variant of [candidate, repairJsonSyntax(candidate)]) {
+      try {
+        const parsed = JSON.parse(variant) as unknown;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as { title?: string; body_en?: string; body_zh?: string };
+        }
+      } catch (error) {
+        lastError = error;
       }
     }
   }
-  return cleaned.slice(start);
+  throw new Error(`解析模型 JSON 失败: ${(lastError as Error)?.message || '未找到有效 JSON 对象'}`);
 };
 
 export const generateStoryText = async (opts: GenerateStoryTextOptions): Promise<GeneratedStoryText> => {
   if (!opts.words.length) throw new Error('请至少选择一个生词');
   const { apiKey, apiUrl } = await resolveAiConfig({ requireApiKey: true });
   const { system, user } = buildPrompt(opts);
-  const requestData = {
-    model: opts.model || 'step-2-mini',
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: user }
-    ],
-    temperature: 0.8,
-    max_tokens: 3000,
-    stream: true
-  };
+  const model = opts.model || DEFAULT_CHAT_MODEL;
+  const requestData = withReasoningEffort(
+    {
+      model,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user }
+      ],
+      temperature: 0.8,
+      // Reasoning tokens share this budget with the final JSON. Measured need
+      // for step-5 at effort=low is ~310 tokens; 4096 keeps a safe margin.
+      max_tokens: 4096,
+      stream: true
+    },
+    model,
+    apiUrl
+  );
 
   return new Promise<GeneratedStoryText>((resolve, reject) => {
     let accumulated = '';
@@ -125,7 +196,7 @@ export const generateStoryText = async (opts: GenerateStoryTextOptions): Promise
     // 订阅必须在 performAIStream 之前注册，否则首批 delta 会在拿到 requestId
     // 之前就被主进程发出 → 渲染端还没监听 → 事件被丢弃。
     let knownRequestId: string | null = null;
-    const buffered: StreamEvent[] = [];
+    const buffered = new Map<string, StreamEvent[]>();
     let settled = false;
     let unsubscribe: (() => void) | null = null;
 
@@ -136,6 +207,26 @@ export const generateStoryText = async (opts: GenerateStoryTextOptions): Promise
       fn();
     };
 
+    const bufferEvent = (payload: StreamEvent): void => {
+      if (!payload.requestId) return;
+      let bucket = buffered.get(payload.requestId);
+      if (!bucket) {
+        if (buffered.size >= 16) {
+          const oldestId = buffered.keys().next().value;
+          if (oldestId) buffered.delete(oldestId);
+        }
+        bucket = [];
+        buffered.set(payload.requestId, bucket);
+      }
+      if (payload.type === 'complete' || payload.type === 'error') {
+        const terminal = bucket.findIndex(event => event.type === 'complete' || event.type === 'error');
+        if (terminal >= 0) bucket.splice(terminal, 1);
+      } else if (bucket.length >= 128) {
+        return;
+      }
+      bucket.push(payload);
+    };
+
     const handleEvent = (payload: StreamEvent): void => {
       if (payload.type === 'delta') {
         accumulated += payload.content || '';
@@ -144,25 +235,24 @@ export const generateStoryText = async (opts: GenerateStoryTextOptions): Promise
       } else if (payload.type === 'complete') {
         finish(() => {
           if (!accumulated) {
-            reject(new Error(`模型返回为空（deltas=${deltaCount}）。请检查主进程日志或切换到 step-2-mini / step-1 重试。`));
+            reject(new Error(`模型返回为空（deltas=${deltaCount}）。请检查主进程日志或在设置中更换在架模型后重试。`));
             return;
           }
           let parsed: { title?: string; body_en?: string; body_zh?: string };
           try {
-            parsed = JSON.parse(extractFirstJsonObject(accumulated));
+            parsed = parseStoryJson(accumulated);
           } catch (e) {
-            reject(new Error(`解析模型 JSON 失败: ${(e as Error).message}. 原始: ${accumulated.slice(0, 200)}…`));
+            reject(new Error(`${(e as Error).message}. 原始: ${accumulated.slice(0, 200)}…`));
             return;
           }
-          if (!parsed.body_en) {
-            reject(new Error('模型未返回 body_en'));
+          const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
+          const bodyEn = typeof parsed.body_en === 'string' ? parsed.body_en : '';
+          const bodyZh = typeof parsed.body_zh === 'string' ? parsed.body_zh : '';
+          if (!bodyEn.trim()) {
+            reject(new Error('模型未返回有效 body_en'));
             return;
           }
-          resolve({
-            title: parsed.title || '',
-            bodyEn: parsed.body_en,
-            bodyZh: parsed.body_zh || ''
-          });
+          resolve({ title, bodyEn, bodyZh });
         });
       } else if (payload.type === 'error') {
         finish(() => reject(new Error(payload.message || '流式错误')));
@@ -173,7 +263,10 @@ export const generateStoryText = async (opts: GenerateStoryTextOptions): Promise
       const payload = args[0] as StreamEvent | undefined;
       if (!payload) return;
       if (knownRequestId === null) {
-        buffered.push(payload);
+        if (payload.type === 'delta' || payload.type === 'complete' ||
+            payload.type === 'error' || payload.type === 'heartbeat') {
+          bufferEvent(payload);
+        }
         return;
       }
       if (payload.requestId !== knownRequestId) return;
@@ -186,13 +279,16 @@ export const generateStoryText = async (opts: GenerateStoryTextOptions): Promise
         if (!result || result.success !== true) {
           throw new Error(result?.error || '主进程 AI 流式请求失败');
         }
-        knownRequestId = result.requestId || null;
-        // 回放拿到 id 前缓存的事件
-        for (const ev of buffered) {
-          if (ev.requestId === knownRequestId) handleEvent(ev);
+        if (!result.requestId) throw new Error('主进程未返回 AI 流式请求 ID');
+        knownRequestId = result.requestId;
+        // 回放拿到 id 前缓存的事件，按 requestId 隔离并发故事生成。
+        const earlyEvents = buffered.get(knownRequestId) || [];
+        buffered.delete(knownRequestId);
+        for (const ev of earlyEvents) {
+          handleEvent(ev);
           if (settled) break;
         }
-        buffered.length = 0;
+        buffered.clear();
       } catch (error) {
         finish(() => reject(error as Error));
       }

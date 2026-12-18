@@ -30,7 +30,6 @@ import type {
 
 export interface VideoActions {
   setVideoPath: (path: string | null) => void;
-  setCurrentTime: (time: number) => void;
   setDuration: (duration: number) => void;
   setIsPlaying: (isPlaying: boolean) => void;
   setSubtitleText: (text: string) => void;
@@ -172,23 +171,19 @@ export const ErrorProvider: React.FC<ProviderProps> = ({ children }) => {
     showError: false
   });
 
-  const actions: ErrorActions = {
+  const actions = useMemo<ErrorActions>(() => ({
     setError: (error) => dispatch({ type: 'SET_ERROR', payload: error }),
     hideError: () => dispatch({ type: 'HIDE_ERROR' }),
     clearError: () => dispatch({ type: 'CLEAR_ERROR' })
-  };
+  }), []);
+  const value = useMemo(() => ({ ...state, ...actions }), [state, actions]);
 
-  return (
-    <ErrorContext.Provider value={{ ...state, ...actions }}>
-      {children}
-    </ErrorContext.Provider>
-  );
+  return <ErrorContext.Provider value={value}>{children}</ErrorContext.Provider>;
 };
 
 export const VideoProvider: React.FC<ProviderProps> = ({ children }) => {
   const [state, dispatch] = useReducer(videoReducer, {
     videoPath: null,
-    currentTime: 0,
     duration: 0,
     isPlaying: false,
     subtitleText: '',
@@ -200,7 +195,6 @@ export const VideoProvider: React.FC<ProviderProps> = ({ children }) => {
 
   const actions = useMemo<VideoActions>(() => ({
     setVideoPath: (path) => dispatch({ type: 'SET_VIDEO_PATH', payload: path }),
-    setCurrentTime: (time) => dispatch({ type: 'SET_CURRENT_TIME', payload: time }),
     setDuration: (duration) => dispatch({ type: 'SET_DURATION', payload: duration }),
     setIsPlaying: (isPlaying) => dispatch({ type: 'SET_IS_PLAYING', payload: isPlaying }),
     setSubtitleText: (text) => dispatch({ type: 'SET_SUBTITLE_TEXT', payload: text }),
@@ -218,11 +212,12 @@ export const VideoProvider: React.FC<ProviderProps> = ({ children }) => {
     }
   }), []);
 
-  return (
-    <VideoContext.Provider value={{ ...state, ...actions, videoRef, playerRef }}>
-      {children}
-    </VideoContext.Provider>
+  const value = useMemo(
+    () => ({ ...state, ...actions, videoRef, playerRef }),
+    [state, actions]
   );
+
+  return <VideoContext.Provider value={value}>{children}</VideoContext.Provider>;
 };
 
 export const TimeStatsProvider: React.FC<ProviderProps> = ({ children }) => {
@@ -238,7 +233,7 @@ export const TimeStatsProvider: React.FC<ProviderProps> = ({ children }) => {
     timeStatsRef.current = state;
   }, [state]);
 
-  const actions: TimeStatsActions = {
+  const actions = useMemo<TimeStatsActions>(() => ({
     updateStats: (stats) => {
       dispatch({ type: 'UPDATE_STATS', payload: stats });
     },
@@ -282,13 +277,14 @@ export const TimeStatsProvider: React.FC<ProviderProps> = ({ children }) => {
         watchTimerRef.current = null;
       }
     }
-  };
+  }), []);
 
-  return (
-    <TimeStatsContext.Provider value={{ ...state, ...actions, timeStatsRef, watchTimerRef }}>
-      {children}
-    </TimeStatsContext.Provider>
+  const value = useMemo(
+    () => ({ ...state, ...actions, timeStatsRef, watchTimerRef }),
+    [state, actions]
   );
+
+  return <TimeStatsContext.Provider value={value}>{children}</TimeStatsContext.Provider>;
 };
 
 export const AIProvider: React.FC<ProviderProps> = ({ children }) => {
@@ -298,23 +294,14 @@ export const AIProvider: React.FC<ProviderProps> = ({ children }) => {
     loading: false
   });
 
-  const actions: AiActions = {
-    setSelectedText: (text) => {
-      dispatch({ type: 'SET_SELECTED_TEXT', payload: text });
-    },
-    setExplanation: (explanation) => {
-      dispatch({ type: 'SET_EXPLANATION', payload: explanation });
-    },
-    setLoading: (loading) => {
-      dispatch({ type: 'SET_LOADING', payload: loading });
-    }
-  };
+  const actions = useMemo<AiActions>(() => ({
+    setSelectedText: (text) => dispatch({ type: 'SET_SELECTED_TEXT', payload: text }),
+    setExplanation: (explanation) => dispatch({ type: 'SET_EXPLANATION', payload: explanation }),
+    setLoading: (loading) => dispatch({ type: 'SET_LOADING', payload: loading })
+  }), []);
 
-  return (
-    <AIContext.Provider value={{ ...state, ...actions }}>
-      {children}
-    </AIContext.Provider>
-  );
+  const value = useMemo(() => ({ ...state, ...actions }), [state, actions]);
+  return <AIContext.Provider value={value}>{children}</AIContext.Provider>;
 };
 
 export const ApiKeyProvider: React.FC<ProviderProps> = ({ children }) => {
@@ -326,29 +313,16 @@ export const ApiKeyProvider: React.FC<ProviderProps> = ({ children }) => {
     configSource: { apiKey: 'default', modelUrl: 'default' }
   } as ApiKeyState);
 
-  const actions: ApiKeyActions = {
-    setApiKey: (apiKey) => {
-      dispatch({ type: 'SET_API_KEY', payload: apiKey });
-    },
-    setModelUrl: (modelUrl) => {
-      dispatch({ type: 'SET_MODEL_URL', payload: modelUrl });
-    },
-    setShowInput: (show) => {
-      dispatch({ type: 'SET_SHOW_INPUT', payload: show });
-    },
-    setStatus: (status) => {
-      dispatch({ type: 'SET_STATUS', payload: status });
-    },
-    setConfigSource: (configSource) => {
-      dispatch({ type: 'SET_CONFIG_SOURCE', payload: configSource });
-    }
-  };
+  const actions = useMemo<ApiKeyActions>(() => ({
+    setApiKey: (apiKey) => dispatch({ type: 'SET_API_KEY', payload: apiKey }),
+    setModelUrl: (modelUrl) => dispatch({ type: 'SET_MODEL_URL', payload: modelUrl }),
+    setShowInput: (show) => dispatch({ type: 'SET_SHOW_INPUT', payload: show }),
+    setStatus: (status) => dispatch({ type: 'SET_STATUS', payload: status }),
+    setConfigSource: (configSource) => dispatch({ type: 'SET_CONFIG_SOURCE', payload: configSource })
+  }), []);
 
-  return (
-    <ApiKeyContext.Provider value={{ ...state, ...actions }}>
-      {children}
-    </ApiKeyContext.Provider>
-  );
+  const value = useMemo(() => ({ ...state, ...actions }), [state, actions]);
+  return <ApiKeyContext.Provider value={value}>{children}</ApiKeyContext.Provider>;
 };
 
 // Silence unused warning for Dispatch (kept for potential external consumers)

@@ -18,6 +18,8 @@ import type {
   SaveStudyPlanPayload
 } from '../types/plan';
 import type { Highlight, HighlightsStats } from '../types/highlight';
+import { DEFAULT_CHAT_MODEL } from '../types/story';
+import { withReasoningEffort } from './reasoning';
 
 interface ChatCompletionResponse {
   message?: { content?: string };
@@ -39,7 +41,7 @@ const FOCUS_LABEL: Record<string, string> = {
   review: '复习巩固'
 };
 
-const DEFAULT_MODEL = 'step-2-mini';
+const DEFAULT_MODEL = DEFAULT_CHAT_MODEL;
 
 class StudyPlanService {
   /** 收集生成计划所需的学习上下文 */
@@ -132,29 +134,93 @@ class StudyPlanService {
     return { planText: lines.join('\n'), structuredPlan };
   }
 
-  /** 从模型输出中提取第一个完整 JSON 对象 */
-  private extractJsonObject(text: string): string {
-    const start = text.indexOf('{');
-    if (start < 0) return text;
-    let depth = 0;
+  /** 提取所有完整 JSON 对象候选，跳过前置说明或无效对象。 */
+  private extractJsonCandidates(text: string): string[] {
+    const cleaned = text.replace(/^\uFEFF/, '').trim();
+    const candidates: string[] = [cleaned];
+    let searchFrom = 0;
+    while (searchFrom < cleaned.length && candidates.length < 64) {
+      const start = cleaned.indexOf('{', searchFrom);
+      if (start < 0) break;
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      for (let i = start; i < cleaned.length; i++) {
+        const ch = cleaned[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+        } else {
+          if (ch === '"') inStr = true;
+          else if (ch === '{') depth++;
+          else if (ch === '}') {
+            depth--;
+            if (depth === 0) {
+              candidates.push(cleaned.slice(start, i + 1));
+              break;
+            }
+          }
+        }
+      }
+      searchFrom = start + 1;
+    }
+    return candidates;
+  }
+
+  /** 容错模型常见的尾逗号和字符串内裸换行，不改动字符串内容。 */
+  private repairJsonSyntax(text: string): string {
+    let result = '';
     let inStr = false;
     let esc = false;
-    for (let i = start; i < text.length; i++) {
+    for (let i = 0; i < text.length; i++) {
       const ch = text[i];
       if (inStr) {
-        if (esc) esc = false;
-        else if (ch === '\\') esc = true;
-        else if (ch === '"') inStr = false;
+        if (esc) {
+          result += ch;
+          esc = false;
+        } else if (ch === '\\') {
+          result += ch;
+          esc = true;
+        } else if (ch === '"') {
+          result += ch;
+          inStr = false;
+        } else if (ch === '\n') {
+          result += '\\n';
+        } else if (ch === '\r') {
+          result += '\\r';
+        } else if (ch === '\t') {
+          result += '\\t';
+        } else {
+          result += ch;
+        }
+      } else if (ch === '"') {
+        result += ch;
+        inStr = true;
+      } else if (ch === ',' && /^\s*[}\]]/.test(text.slice(i + 1))) {
+        continue;
       } else {
-        if (ch === '"') inStr = true;
-        else if (ch === '{') depth++;
-        else if (ch === '}') {
-          depth--;
-          if (depth === 0) return text.slice(start, i + 1);
+        result += ch;
+      }
+    }
+    return result;
+  }
+
+  private parseAiPlan(text: string): AiPlanPayload {
+    let lastError: unknown;
+    for (const candidate of this.extractJsonCandidates(text)) {
+      for (const variant of [candidate, this.repairJsonSyntax(candidate)]) {
+        try {
+          const parsed = JSON.parse(variant) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as AiPlanPayload;
+          }
+        } catch (error) {
+          lastError = error;
         }
       }
     }
-    return text.slice(start);
+    throw new Error(`解析模型 JSON 失败: ${(lastError as Error)?.message || '未找到有效 JSON 对象'}`);
   }
 
   private buildAiPrompt(
@@ -217,16 +283,22 @@ class StudyPlanService {
     const model = modelOverride || DEFAULT_MODEL;
     const { system, user } = this.buildAiPrompt(days, focus, stats, dueCount, recentWords);
 
-    const requestData = {
+    const requestData = withReasoningEffort(
+      {
+        model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user }
+        ],
+        temperature: 0.6,
+        // Reasoning tokens share this budget with the final JSON. Measured need
+        // for step-5 at effort=low is ~290 tokens; 4096 keeps a safe margin.
+        max_tokens: 4096,
+        stream: false
+      },
       model,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user }
-      ],
-      temperature: 0.6,
-      max_tokens: 1500,
-      stream: false
-    };
+      apiUrl
+    );
 
     const result = await ipcClient.performAIRequest(requestData, apiUrl, apiKey);
     if (!result.success) {
@@ -242,12 +314,7 @@ class StudyPlanService {
       throw new Error('模型返回为空');
     }
 
-    let parsed: AiPlanPayload;
-    try {
-      parsed = JSON.parse(this.extractJsonObject(raw)) as AiPlanPayload;
-    } catch (e) {
-      throw new Error(`解析模型 JSON 失败: ${(e as Error).message}`);
-    }
+    const parsed = this.parseAiPlan(raw);
 
     const dailyFocus = Array.isArray(parsed.daily_focus)
       ? parsed.daily_focus.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)

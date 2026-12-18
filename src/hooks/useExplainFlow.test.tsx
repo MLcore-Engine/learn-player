@@ -7,12 +7,15 @@ import React from 'react';
 import { renderHook, act, waitFor } from '@testing-library/react';
 
 const mockStreamExplanation = jest.fn();
+const mockCancelAIStream = jest.fn();
 const mockFindCachedExplanation = jest.fn();
 const mockCreateHighlight = jest.fn();
+const mockSetExplanation = jest.fn();
 
 jest.mock('../services/aiService', () => ({
   __esModule: true,
-  default: { streamExplanation: (...args: unknown[]) => mockStreamExplanation(...args) }
+  default: { streamExplanation: (...args: unknown[]) => mockStreamExplanation(...args) },
+  cancelAIStream: (...args: unknown[]) => mockCancelAIStream(...args)
 }));
 
 jest.mock('../services/highlightService', () => ({
@@ -24,7 +27,7 @@ jest.mock('../services/highlightService', () => ({
 jest.mock('../contexts/AppContext', () => ({
   useAI: () => ({
     setSelectedText: jest.fn(),
-    setExplanation: jest.fn(),
+    setExplanation: mockSetExplanation,
     setLoading: jest.fn()
   }),
   useVideo: () => ({
@@ -97,6 +100,81 @@ describe('useExplainFlow 讲解缓存', () => {
     expect(mockFindCachedExplanation).not.toHaveBeenCalled();
     expect(mockStreamExplanation).not.toHaveBeenCalled();
     spy.mockRestore();
+  });
+
+  it('流式失败后清除部分输出，不保留定时器中的旧文本', async () => {
+    mockFindCachedExplanation.mockResolvedValue(null);
+    mockStreamExplanation.mockImplementation(async (_text, handlers) => {
+      handlers.onDelta('partial', 'partial');
+      throw new Error('stream failed');
+    });
+    const { result } = setup();
+
+    await act(async () => {
+      await result.current.handleExplain('zh', 'glimpse');
+    });
+
+    expect(mockSetExplanation).toHaveBeenLastCalledWith('');
+    expect(result.current.explainLoading).toBe(false);
+  });
+
+  it('取消时 abort 已开始的底层流，并且不保存部分讲解', async () => {
+    mockFindCachedExplanation.mockResolvedValue(null);
+    let resolveStream!: (value: string) => void;
+    mockStreamExplanation.mockImplementation((_text, handlers) => {
+      handlers.onStart('request-1');
+      handlers.onDelta('partial', 'partial');
+      return new Promise<string>((resolve) => { resolveStream = resolve; });
+    });
+    const { result } = setup();
+    let explainPromise!: Promise<void>;
+
+    await act(async () => {
+      explainPromise = result.current.handleExplain('zh', 'glimpse');
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(mockStreamExplanation).toHaveBeenCalled());
+
+    act(() => result.current.cancelExplain());
+    expect(mockCancelAIStream).toHaveBeenCalledWith('request-1');
+    expect(result.current.explainLoading).toBe(false);
+
+    await act(async () => {
+      resolveStream('partial');
+      await explainPromise;
+    });
+    expect(mockCreateHighlight).not.toHaveBeenCalled();
+    expect(mockSetExplanation).toHaveBeenLastCalledWith('');
+  });
+
+  it('取消发生在 onStart 前时，在拿到 requestId 后立即 abort', async () => {
+    mockFindCachedExplanation.mockResolvedValue(null);
+    let handlers!: { onStart: (requestId: string) => void };
+    let rejectStream!: (reason: Error) => void;
+    mockStreamExplanation.mockImplementation((_text, streamHandlers) => {
+      handlers = streamHandlers;
+      return new Promise<string>((_resolve, reject) => { rejectStream = reject; });
+    });
+    const { result } = setup();
+    let explainPromise!: Promise<void>;
+
+    await act(async () => {
+      explainPromise = result.current.handleExplain('zh', 'glimpse');
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(mockStreamExplanation).toHaveBeenCalled());
+    act(() => result.current.cancelExplain());
+    expect(mockCancelAIStream).not.toHaveBeenCalled();
+
+    await act(async () => {
+      handlers.onStart('late-request');
+      const aborted = new Error('aborted');
+      aborted.name = 'AbortError';
+      rejectStream(aborted);
+      await explainPromise;
+    });
+    expect(mockCancelAIStream).toHaveBeenCalledWith('late-request');
+    expect(mockCreateHighlight).not.toHaveBeenCalled();
   });
 
   it('连续 explain 时 loading 状态正确回归', async () => {

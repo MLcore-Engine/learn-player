@@ -8,6 +8,9 @@ const { extractFrame, cleanupTempFile } = require('../videoFrameExtractor');
 const { ffmpeg } = require('../media/ffmpeg');
 const { getVideoServerPort, startVideoServer } = require('../services/videoServer');
 const { calculateSM2, nextReviewStatus } = require('../srs');
+const { buildVideoCacheKey } = require('../videoCache');
+const { probeMedia } = require('../mediaProbe');
+const { transcribeVideo, deriveAsrEndpoint } = require('../asr');
 
 const algorithm = 'aes-256-cbc';
 const encryptionSecret = crypto.createHash('sha256').update('lep-very-secret-key-replace-me').digest('base64').substring(0, 32);
@@ -17,6 +20,9 @@ const DEFAULT_AI_MODEL_URL = 'https://api.stepfun.com/v1/chat/completions';
 const LEGACY_AI_MODEL_URLS = new Set([
   'https://open.bigmodel.cn/api/paas/v4/chat/completions'
 ]);
+const AI_STREAM_IDLE_TIMEOUT_MS = 120000;
+const AI_STREAM_ERROR_BODY_IDLE_TIMEOUT_MS = 15000;
+const AI_STREAM_ERROR_BODY_MAX_CHARS = 4096;
 
 // 加密函数
 function encrypt(text) {
@@ -112,6 +118,8 @@ function resolveAiConfig(store) {
 }
 
 // 缓存管理配置
+const activeTranscodes = new Map();
+
 const CACHE_CONFIG = {
   maxSize: 1024 * 1024 * 1024, // 1GB 缓存限制
   cleanupInterval: 24 * 60 * 60 * 1000, // 24小时清理一次
@@ -130,6 +138,8 @@ async function cleanupCache() {
     // 获取所有文件信息
     for (const file of files) {
       const filePath = path.join(CACHE_CONFIG.tmpDir, file);
+      // Never delete an in-progress transcode.
+      if (file.endsWith('.part')) continue;
       const stats = await fs.promises.stat(filePath);
       totalSize += stats.size;
       fileStats.push({
@@ -203,10 +213,64 @@ function getDictionaryInstance(store) {
   return dictInstance;
 }
 
+// better-sqlite3 statements are immutable and reusable. Cache per database so tests
+ // and future reconnects never reuse a statement belonging to a closed handle.
+const statementCaches = new WeakMap();
+const databaseProxies = new WeakMap();
+function getCachedDatabase(database) {
+  if (!database) return null;
+  if (databaseProxies.has(database)) return databaseProxies.get(database);
+  let cache = statementCaches.get(database);
+  if (!cache) {
+    cache = new Map();
+    statementCaches.set(database, cache);
+  }
+  const proxy = new Proxy(database, {
+    get(target, property) {
+      if (property !== 'prepare') return target[property];
+      return (sql) => {
+        if (cache.has(sql)) return cache.get(sql);
+        const statement = target.prepare(sql);
+        if (cache.size >= 128) cache.delete(cache.keys().next().value);
+        cache.set(sql, statement);
+        return statement;
+      };
+    }
+  });
+  databaseProxies.set(database, proxy);
+  return proxy;
+}
+
+/**
+ * 把 subtitle 包 parseSync 的原始输出归一化为渲染层使用的扁平结构：
+ * [{ type: 'cue', data: { start: ms, end: ms, text } }, ...] -> [{ start, end, text }]
+ * start/end 统一为秒，过滤非法 cue（非 cue 项、非有限数字、end <= start、空文本）
+ * 并按 start 升序排序。
+ */
+function normalizeSubtitleCues(parsed) {
+  if (!Array.isArray(parsed)) return [];
+  const cues = [];
+  for (const item of parsed) {
+    if (!item || item.type !== 'cue' || !item.data || typeof item.data !== 'object') continue;
+    const { start, end, text } = item.data;
+    if (typeof start !== 'number' || typeof end !== 'number') continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    if (start < 0 || end <= start) continue;
+    if (typeof text !== 'string') continue;
+    const normalizedText = text.trim();
+    if (!normalizedText) continue;
+    cues.push({ start: start / 1000, end: end / 1000, text: normalizedText });
+  }
+  cues.sort((a, b) => a.start - b.start || a.end - b.end);
+  return cues;
+}
+
 function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state, autoUpdater }) {
   const getMainWindow = () => state.mainWindow;
-  const getDb = () => state.db;
+  const getDb = () => getCachedDatabase(state.db);
   const getLastVideoDir = () => store.get('lastVideoDir') || app.getPath('videos');
+  const activeAIStreams = new Map();
+  const activeTranscriptions = new Map();
 
   // 定期清理缓存
   setInterval(cleanupCache, CACHE_CONFIG.cleanupInterval);
@@ -371,10 +435,13 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
       const subtitleContent = fs.readFileSync(subtitlePath, 'utf8');
       const parsedSubtitles = parseSync(subtitleContent);
-      console.log(`【主进程】成功解析字幕文件: ${subtitlePath}, 共 ${parsedSubtitles.length} 条`);
+      const subtitles = normalizeSubtitleCues(parsedSubtitles);
+      console.log(
+        `【主进程】成功解析字幕文件: ${subtitlePath}, 原始 ${Array.isArray(parsedSubtitles) ? parsedSubtitles.length : 0} 条, 有效 ${subtitles.length} 条`
+      );
       mainWindow.webContents.send('subtitleLoaded', {
         success: true,
-        subtitles: parsedSubtitles
+        subtitles
       });
     } catch (error) {
       console.error(`【主进程】解析字幕文件失败: ${subtitlePath}`, error);
@@ -543,7 +610,8 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${apiKey}`
-          }
+          },
+          timeout: 60000
         }
       );
       return { success: true, data: response.data };
@@ -568,20 +636,85 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
           Authorization: `Bearer ${apiKey}`
         },
         responseType: 'stream',
-        timeout: 0,
+        timeout: 120000,
         validateStatus: () => true // 自己处理错误，让非 2xx 也能读 body
       });
       console.log(`【主进程】performAIStream 收到响应 status=${response.status} content-type=${response.headers?.['content-type']}`);
 
       if (response.status >= 400) {
-        // 读取完整错误 body 再报
-        const errBody = await new Promise((resolve) => {
+        // 读取完整错误 body 再报：加空闲超时与最大长度，避免对端挂住时永远不返回
+        const errorBody = await new Promise((resolve) => {
+          const errorStream = response.data;
           let acc = '';
-          response.data.on('data', (c) => { acc += c.toString('utf8'); });
-          response.data.on('end', () => resolve(acc));
-          response.data.on('error', () => resolve(acc));
+          let done = false;
+          let timer = null;
+          let truncated = false;
+
+          if (!errorStream || typeof errorStream.on !== 'function') {
+            resolve({ body: '', timedOut: false, truncated: false });
+            return;
+          }
+
+          const cleanup = () => {
+            if (timer) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (typeof errorStream.removeListener === 'function') {
+              errorStream.removeListener('data', onData);
+              errorStream.removeListener('end', onEnd);
+              errorStream.removeListener('error', onError);
+              errorStream.removeListener('close', onClose);
+            }
+          };
+
+          const finish = (timedOut, destroyStream = timedOut) => {
+            if (done) return;
+            done = true;
+            cleanup();
+            if (destroyStream) {
+              try { errorStream.destroy(); } catch (_) {}
+            }
+            resolve({ body: acc, timedOut, truncated });
+          };
+
+          const armTimer = () => {
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => finish(true), AI_STREAM_ERROR_BODY_IDLE_TIMEOUT_MS);
+          };
+
+          const onData = (chunk) => {
+            if (done) return;
+            armTimer();
+            acc += chunk.toString('utf8');
+            if (acc.length > AI_STREAM_ERROR_BODY_MAX_CHARS) {
+              acc = acc.slice(0, AI_STREAM_ERROR_BODY_MAX_CHARS);
+              truncated = true;
+              // 超过最大长度限制立即停止读取并销毁错误流
+              finish(false, true);
+            }
+          };
+          const onEnd = () => finish(false);
+          const onError = () => finish(false);
+          const onClose = () => finish(false);
+
+          errorStream.on('data', onData);
+          errorStream.on('end', onEnd);
+          errorStream.on('error', onError);
+          errorStream.on('close', onClose);
+          armTimer();
         });
-        console.error(`【主进程】AI 流式 HTTP ${response.status} 错误 body:`, errBody.slice(0, 1000));
+
+        if (errorBody.timedOut) {
+          console.error(`【主进程】AI 流式 HTTP ${response.status} 错误 body 读取超时，已销毁流`);
+          return { success: false, error: `HTTP ${response.status}: 读取错误响应超时` };
+        }
+
+        const errBody = errorBody.body || '';
+        console.error(
+          `【主进程】AI 流式 HTTP ${response.status} 错误 body${errorBody.truncated ? '（已截断）' : ''}:`,
+          errBody.slice(0, 1000)
+        );
         return { success: false, error: `HTTP ${response.status}: ${errBody.slice(0, 400)}` };
       }
 
@@ -591,6 +724,60 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       let eventCount = 0;
       let rawCapture = '';
       const sampleDataStrings = [];
+      let idleTimer = null;
+      let settled = false;
+
+      const clearIdleTimer = () => {
+        if (idleTimer) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+      };
+
+      const cleanupActiveStream = () => {
+        const active = activeAIStreams.get(requestId);
+        if (active && active.stream === stream) {
+          activeAIStreams.delete(requestId);
+        }
+      };
+
+      const safeSend = (payload) => {
+        try {
+          if (event?.sender && !event.sender.isDestroyed()) {
+            event.sender.send('ai-stream', payload);
+          }
+        } catch (e) {
+          console.error('【主进程】发送 ai-stream 事件失败:', e);
+        }
+      };
+
+      const sendDelta = (content) => {
+        if (settled) return;
+        if (content && typeof content === 'string' && content.length > 0) {
+          safeSend({ requestId, type: 'delta', content });
+        }
+      };
+
+      const sendHeartbeat = () => {
+        if (settled) return;
+        safeSend({ requestId, type: 'heartbeat' });
+      };
+
+      const sendComplete = (extra = {}) => {
+        if (settled) return;
+        settled = true;
+        clearIdleTimer();
+        cleanupActiveStream();
+        safeSend({ requestId, type: 'complete', ...extra });
+      };
+
+      const sendError = (message) => {
+        if (settled) return;
+        settled = true;
+        clearIdleTimer();
+        cleanupActiveStream();
+        safeSend({ requestId, type: 'error', message });
+      };
 
       const finalDiagnostic = (reason) => {
         if (deltaCount === 0) {
@@ -613,39 +800,8 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
         return false;
       };
 
-      const sendDelta = (content) => {
-        if (content && typeof content === 'string' && content.length > 0) {
-          try {
-            if (event?.sender && !event.sender.isDestroyed()) {
-              event.sender.send('ai-stream', { requestId, type: 'delta', content });
-            }
-          } catch (e) {
-            console.error('【主进程】发送 delta 失败:', e);
-          }
-        }
-      };
-
-      const sendComplete = (extra = {}) => {
-        try {
-          if (event?.sender && !event.sender.isDestroyed()) {
-            event.sender.send('ai-stream', { requestId, type: 'complete', ...extra });
-          }
-        } catch (e) {
-          console.error('【主进程】发送 complete 失败:', e);
-        }
-      };
-
-      const sendError = (message) => {
-        try {
-          if (event?.sender && !event.sender.isDestroyed()) {
-            event.sender.send('ai-stream', { requestId, type: 'error', message });
-          }
-        } catch (e) {
-          console.error('【主进程】发送 error 失败:', e);
-        }
-      };
-
       const processEventChunk = (chunkStr) => {
+        if (settled) return;
         const lines = chunkStr.split('\n');
         const dataLines = [];
         for (const line of lines) {
@@ -658,6 +814,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
         if (dataStr === '[DONE]') {
           finalDiagnostic('[DONE]');
           sendComplete();
+          clearIdleTimer();
           try { stream.destroy(); } catch (_) {}
           return;
         }
@@ -673,6 +830,10 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
           const choice = json?.choices?.[0] || {};
           const deltaObj = choice?.delta || {};
           const messageObj = choice?.message || {};
+          const reasoningPiece =
+            (typeof deltaObj.reasoning === 'string' && deltaObj.reasoning) ||
+            (typeof deltaObj.reasoning_content === 'string' && deltaObj.reasoning_content) ||
+            '';
           const piece =
             (typeof deltaObj.content === 'string' && deltaObj.content) ||
             (typeof messageObj.content === 'string' && messageObj.content) ||
@@ -684,13 +845,42 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
           if (typeof piece === 'string' && piece.length > 0) {
             deltaCount++;
             sendDelta(piece);
+          } else if (reasoningPiece.length > 0) {
+            // 推理模型只产出 reasoning 时发送 heartbeat 保活渲染层超时检测，
+            // 但绝不把 reasoning 当作正文发送。
+            sendHeartbeat();
           }
         } catch (e) {
           console.warn('【主进程】SSE data JSON 解析失败，前 200 字节:', dataStr.slice(0, 200));
         }
       };
 
+      const resetIdleTimer = () => {
+        if (settled) return;
+        clearIdleTimer();
+        idleTimer = setTimeout(() => {
+          idleTimer = null;
+          if (settled) return;
+          sendError('AI 流式响应超时');
+          try { stream.destroy(); } catch (_) {}
+        }, AI_STREAM_IDLE_TIMEOUT_MS);
+      };
+
+      activeAIStreams.set(requestId, {
+        stream,
+        abort: () => {
+          if (settled) return;
+          sendError('请求已取消');
+          try { stream.destroy(); } catch (e) {
+            console.error('【主进程】销毁 AI 流失败:', e);
+          }
+        }
+      });
+      resetIdleTimer();
+
       stream.on('data', (chunk) => {
+        if (settled) return;
+        resetIdleTimer();
         try {
           const text = chunk.toString('utf8');
           if (rawCapture.length < 2000) rawCapture += text;
@@ -706,13 +896,26 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       });
 
       stream.on('end', () => {
+        clearIdleTimer();
+        cleanupActiveStream();
+        if (settled) return;
         if (finalDiagnostic('end')) return;
         sendComplete();
       });
 
       stream.on('error', (err) => {
+        clearIdleTimer();
+        cleanupActiveStream();
         console.error('【主进程】SSE 流错误:', err?.message || err?.code || 'unknown');
         sendError(err?.message || 'SSE 流错误');
+      });
+
+      stream.on('close', () => {
+        clearIdleTimer();
+        cleanupActiveStream();
+        if (settled) return;
+        if (finalDiagnostic('close')) return;
+        sendComplete();
       });
 
       // 立即返回请求ID，让渲染进程开始监听
@@ -721,6 +924,127 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       console.error('【主进程】AI 流式请求失败:', error.message || error.code || 'unknown');
       return { success: false, error: error?.message || 'AI 流式请求失败' };
     }
+  });
+
+  // IPC：主动中止指定的 AI 流
+  ipcMain.handle('abortAIStream', async (event, { requestId } = {}) => {
+    if (!requestId || typeof requestId !== 'string') {
+      return { success: false, error: 'requestId 必填' };
+    }
+    const active = activeAIStreams.get(requestId);
+    if (!active) {
+      return { success: false, error: '未找到对应的 AI 流' };
+    }
+    try {
+      active.abort();
+      return { success: true };
+    } catch (error) {
+      console.error('【主进程】abortAIStream 失败:', error);
+      activeAIStreams.delete(requestId);
+      return { success: false, error: error?.message || '终止 AI 流失败' };
+    }
+  });
+
+  // IPC：无字幕视频 AI 自动转写（StepFun ASR SSE）
+  ipcMain.handle('transcribeVideo', async (event, payload = {}) => {
+    const suppliedRequestId = payload.requestId;
+    if (suppliedRequestId !== undefined && suppliedRequestId !== null && typeof suppliedRequestId !== 'string') {
+      return { success: false, error: 'requestId 必须是字符串' };
+    }
+    const requestId = suppliedRequestId || `asr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const sendProgress = (phase, values = {}) => {
+      const progress = {
+        requestId,
+        phase,
+        chunkIndex: 0,
+        totalChunks: 0,
+        percent: 0,
+        ...values
+      };
+      try {
+        if (event?.sender && !event.sender.isDestroyed?.()) {
+          event.sender.send('asr-progress', progress);
+        }
+      } catch (error) {
+        console.warn('【ASR】发送进度失败:', error?.message || error);
+      }
+    };
+
+    let controller = null;
+    try {
+      if (activeTranscriptions.has(requestId)) {
+        throw new Error('requestId 正在使用中，请为本次转写生成新的 ID');
+      }
+      const resolved = resolveAiConfig(store);
+      if (!resolved.apiKey) {
+        throw new Error('缺少 API Key，请先在设置中配置 StepFun API Key');
+      }
+      controller = new AbortController();
+      activeTranscriptions.set(requestId, controller);
+      const result = await transcribeVideo({
+        videoPath: payload.videoPath,
+        requestId,
+        model: payload.model || 'stepaudio-2.5-asr',
+        language: payload.language || 'en',
+        startTime: payload.startTime,
+        duration: payload.duration,
+        apiKey: resolved.apiKey,
+        endpoint: deriveAsrEndpoint(resolved.modelUrl),
+        signal: controller.signal,
+        onProgress: (progress) => sendProgress(progress.phase, progress)
+      });
+
+      if (result.canceled) {
+        sendProgress('canceled', { percent: 0, message: '转写已取消' });
+      } else if (!result.success) {
+        sendProgress('error', { percent: 0, message: result.error || '转写失败' });
+      } else {
+        sendProgress('done', {
+          chunkIndex: Math.max(0, (result.chunks || 1) - 1),
+          totalChunks: result.chunks || 1,
+          percent: 100,
+          message: result.cached ? '已使用转写缓存' : '字幕转写完成'
+        });
+        try {
+          if (event?.sender && !event.sender.isDestroyed?.()) {
+            event.sender.send('subtitleLoaded', {
+              success: true,
+              subtitles: result.cues,
+              source: 'asr'
+            });
+          }
+        } catch (error) {
+          console.warn('【ASR】推送字幕失败:', error?.message || error);
+        }
+      }
+      return result;
+    } catch (error) {
+      const canceled = Boolean(controller?.signal.aborted);
+      if (canceled) {
+        sendProgress('canceled', { percent: 0, message: '转写已取消' });
+        return { success: false, canceled: true };
+      }
+      const message = error?.message || '视频转写失败，请稍后重试';
+      console.error('【主进程】transcribeVideo 失败:', message);
+      sendProgress('error', { percent: 0, message });
+      return { success: false, error: message };
+    } finally {
+      if (controller && activeTranscriptions.get(requestId) === controller) {
+        activeTranscriptions.delete(requestId);
+      }
+    }
+  });
+
+  ipcMain.handle('abortTranscribe', async (event, { requestId } = {}) => {
+    if (!requestId || typeof requestId !== 'string') {
+      return { success: false, error: 'requestId 必填' };
+    }
+    const controller = activeTranscriptions.get(requestId);
+    if (!controller) {
+      return { success: false, error: '未找到正在进行的转写请求' };
+    }
+    controller.abort();
+    return { success: true };
   });
 
   ipcMain.handle('readVideoFile', (event, filePath) => {
@@ -753,35 +1077,20 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   const VIDEO_PLAYABLE_CODECS = new Set(["h264", "avc1", "avc"]);
   const AUDIO_PLAYABLE_CODECS = new Set(["aac", "mp4a"]);
 
-  function probeVideo(filePath) {
-    return new Promise((resolve, reject) => {
-      ffmpeg.ffprobe(filePath, (err, data) => {
-        if (err) return reject(err);
-        resolve(data);
-      });
-    });
-  }
-
-  function pickStream(streams, type) {
-    if (!Array.isArray(streams)) return null;
-    return streams.find((s) => s && s.codec_type === type) || null;
-  }
-
   async function decideVideoStrategy(inputPath) {
     try {
-      const meta = await probeVideo(inputPath);
-      const v = pickStream(meta?.streams, "video");
-      const a = pickStream(meta?.streams, "audio");
-      const vc = (v?.codec_name || "").toLowerCase();
-      const ac = (a?.codec_name || "").toLowerCase();
-      const formatName = (meta?.format?.format_name || "").toLowerCase();
+      // The bundled binary is ffmpeg-only (no ffprobe), so probe via `ffmpeg -i`.
+      const info = await probeMedia(inputPath);
+      const vc = info.videoCodec;
+      const ac = info.audioCodec;
+      const formatName = info.formatName;
       const isMp4Container = /mp4|m4v|mov/.test(formatName);
       const isMatroska = /matroska|webm/.test(formatName);
-      const playableCodec = VIDEO_PLAYABLE_CODECS.has(vc) && (!a || AUDIO_PLAYABLE_CODECS.has(ac));
+      const playableCodec = VIDEO_PLAYABLE_CODECS.has(vc) && (!info.hasAudio || AUDIO_PLAYABLE_CODECS.has(ac));
       // mp4 / mov 容器 + H.264/AAC：直接放
       // mkv / webm 容器 + H.264/AAC：Chromium 也能放（webm/mkv 大部分支持）
       const directPlay = playableCodec && (isMp4Container || isMatroska);
-      return { directPlay, vc, ac, formatName, duration: meta?.format?.duration };
+      return { directPlay, vc, ac, formatName, duration: info.duration };
     } catch (err) {
       console.warn("[probe] 探测失败，将走转码路径:", err.message);
       return { directPlay: false, vc: "", ac: "", formatName: "", duration: 0, error: err.message };
@@ -807,21 +1116,40 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       if (!fs.existsSync(CACHE_CONFIG.tmpDir)) {
         await fs.promises.mkdir(CACHE_CONFIG.tmpDir, { recursive: true });
       }
-      const ext = path.extname(inputPath).toLowerCase();
-      const outputPath = path.join(CACHE_CONFIG.tmpDir, path.basename(inputPath, ext) + '.mp4');
+      const sourceStat = await fs.promises.stat(inputPath);
+      const cacheKey = buildVideoCacheKey(inputPath, sourceStat);
+      const outputPath = path.join(CACHE_CONFIG.tmpDir, `${cacheKey}.mp4`);
 
       if (!fs.existsSync(outputPath)) {
-        await new Promise((resolve, reject) => {
-          ffmpeg(inputPath)
-            .outputOptions(['-preset veryfast', '-crf 28', '-movflags faststart', '-threads 0'])
-            .output(outputPath)
-            .videoCodec('libx264')
-            .audioCodec('aac')
-            .format('mp4')
-            .on('end', resolve)
-            .on('error', reject)
-            .run();
-        });
+        if (activeTranscodes.has(cacheKey)) {
+          await activeTranscodes.get(cacheKey);
+        } else {
+          const transcode = (async () => {
+            const partialPath = `${outputPath}.part`;
+            try {
+              await new Promise((resolve, reject) => {
+                ffmpeg(inputPath)
+                  .outputOptions(['-preset veryfast', '-crf 28', '-movflags faststart', '-threads 0'])
+                  .output(partialPath)
+                  .videoCodec('libx264')
+                  .audioCodec('aac')
+                  .format('mp4')
+                  .on('end', resolve)
+                  .on('error', reject)
+                  .run();
+              });
+              await fs.promises.rename(partialPath, outputPath);
+            } finally {
+              await fs.promises.rm(partialPath, { force: true });
+            }
+          })();
+          activeTranscodes.set(cacheKey, transcode);
+          try {
+            await transcode;
+          } finally {
+            activeTranscodes.delete(cacheKey);
+          }
+        }
       }
 
       await cleanupCache();
@@ -1456,7 +1784,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     const {
       text,
       voice = 'boyinnansheng',
-      model = 'step-tts-mini',
+      model = 'stepaudio-2.5-tts',
       apiKey,
       format = 'mp3',
       speed = 1.0,
@@ -1464,6 +1792,9 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     } = payload;
     if (!text || typeof text !== 'string') {
       return { success: false, error: 'text 必填' };
+    }
+    if (model === 'step-tts-2') {
+      return { success: false, error: 'step-tts-2 已下线，请改用 stepaudio-2.5-tts' };
     }
     if (!apiKey) {
       return { success: false, error: '缺少 API Key' };
@@ -1699,5 +2030,6 @@ function splitForTTS(text, maxLen = 900) {
 }
 
 module.exports = {
-  registerIpcHandlers
+  registerIpcHandlers,
+  normalizeSubtitleCues
 };

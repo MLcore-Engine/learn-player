@@ -101,6 +101,55 @@ export interface PerformAIRequestResult {
   error?: string;
 }
 
+export interface AbortAIStreamResult {
+  success: boolean;
+  error?: string;
+}
+
+export interface TranscribeVideoPayload {
+  videoPath: string;
+  requestId?: string;
+  model?: string;
+  language?: string;
+  /** 起始秒数 */
+  startTime?: number;
+  /** 转写秒数；省略时从 startTime 到视频结尾 */
+  duration?: number;
+}
+
+/** 与 loadSubtitle 归一化后的字幕结构一致，时间单位为秒。 */
+export interface TranscribeCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+export interface TranscribeVideoResult {
+  success: boolean;
+  cues?: TranscribeCue[];
+  text?: string;
+  cached?: boolean;
+  model?: string;
+  chunks?: number;
+  canceled?: boolean;
+  error?: string;
+}
+
+export interface AbortTranscribeResult {
+  success: boolean;
+  error?: string;
+}
+
+export interface AsrProgressPayload {
+  requestId: string;
+  phase: 'probe' | 'extract' | 'transcribe' | 'merge' | 'done' | 'error' | 'canceled';
+  /** 当前分片索引，从 0 开始 */
+  chunkIndex: number;
+  totalChunks: number;
+  percent: number;
+  message?: string;
+}
+
 /** getDictionaryStatus 返回：本地 mdict 字典的可用性 */
 export interface DictionaryStatus {
   exists: boolean;
@@ -183,6 +232,11 @@ export interface ElectronAPI {
     apiUrl: string,
     apiKey: string
   ) => Promise<{ success?: boolean; requestId?: string; error?: string }>;
+  // 可选是为了兼容 createFallbackElectronAPI 的旧对象字面量（preload.js 始终会提供）
+  abortAIStream?: (requestId: string) => Promise<AbortAIStreamResult>;
+  // 无字幕视频 ASR 转写（可选以兼容旧版 fallbackElectronAPI 对象）
+  transcribeVideo?: (payload: TranscribeVideoPayload) => Promise<TranscribeVideoResult>;
+  abortTranscribe?: (payload: { requestId: string }) => Promise<AbortTranscribeResult>;
 
   // 视频 HTTP 服务
   getVideoServerPort: () => Promise<number | null>;

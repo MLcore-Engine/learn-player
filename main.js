@@ -1,7 +1,20 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
+
+// 统一 userData 路径：dev 模式下 app.getName() = 'lep'（package.json name），
+// 打包后也可能是 'lep'。用 setPath 强制固定为 'LEP'。
+// 必须在创建 electron-store 以及 require 任何会读取 userData 的本地模块之前执行，
+// 否则配置会被写到 .../lep 而数据库写到 .../LEP（两者分裂，API Key 读不到）。
+app.setName('LEP');
+const _userDataBase = path.join(app.getPath('appData'), 'LEP');
+app.setPath('userData', _userDataBase);
+
 const Database = require('better-sqlite3');
+// main.js ships at the asar root while the main-process modules live in main/,
+// so this must stay './main/database' (a './database' require fails in the
+// packaged app — see main/requireGraph.test.js).
+const { initializeDatabase } = require('./main/database');
 const Store = require('electron-store'); // 引入electron-store用于保存配置
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
@@ -11,8 +24,9 @@ const { startVideoServer } = require('./main/services/videoServer');
 // 注册为安全协议，支持流媒体加载
 protocol.registerSchemesAsPrivileged([{ scheme: 'lep', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } }]);
 
-// 创建配置存储实例
+// 创建配置存储实例（此时 userData 已固定为 .../LEP）
 const store = new Store();
+console.log('配置存储路径:', store.path);
 
 const state = {
   mainWindow: null,
@@ -28,13 +42,6 @@ registerIpcHandlers({
   state,
   autoUpdater
 });
-
-// 统一 userData 路径：dev 模式下 app.getName() = 'lep'（package.json name），
-// 打包后 = 'LEP'（productName）。用 setPath 强制固定为 'LEP'，
-// 这样 dev 和打包版本永远读同一个目录，数据不会"消失"。
-app.setName('LEP');
-const _userDataBase = path.join(app.getPath('appData'), 'LEP');
-app.setPath('userData', _userDataBase);
 
 // 数据存储目录（放在用户目录，避免在 asar 内创建）
 const appDataPath = app.getPath('userData'); // 现在固定是 .../LEP
@@ -106,166 +113,28 @@ app.whenReady().then(async () => {
   }
   
   // 初始化数据库连接，添加错误处理
+  let databaseInitError = null;
   try {
-    // 检查数据库文件是否存在
-    const dbExists = fs.existsSync(DB_PATH);
-    
-    // 连接数据库
     db = new Database(DB_PATH);
     state.db = db;
-    console.log('数据库连接成功:', DB_PATH);
-    
-    // 只在数据库不存在时创建表
-    if (!dbExists) {
-      console.log('初始化新数据库...');
-      
-      // 创建global_usage表，记录全局使用时间
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS global_usage (
-          id INTEGER PRIMARY KEY CHECK(id = 1),
-          total_time INTEGER NOT NULL DEFAULT 0,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-      
-      // 创建 daily_usage 表，按日期记录当日会话时长
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS daily_usage (
-          date TEXT PRIMARY KEY,
-          session_time INTEGER NOT NULL DEFAULT 0,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-      
-      // 创建 video_progress 表，保存每个视频的播放进度
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS video_progress (
-          video_id TEXT PRIMARY KEY,
-          last_position INTEGER,
-          last_watched TEXT,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-      
-      // learning_records 表已废弃，删除创建语句
-
-      console.log('数据库表创建完成');
-    }
-
-    // 无论数据库是否已存在，都确保新表被创建（用于后续添加的表）
-    try {
-      // ===== S1: 数据层重构 =====
-      // 废弃的旧表（学习数据统一到 highlights）
-      // ai_queries / vocabulary / vocabulary_reviews / query_history / learning_records 不再使用
-      console.warn('[S1] 清理废弃表：ai_queries / vocabulary / vocabulary_reviews / query_history / learning_records');
-      db.exec(`
-        DROP TABLE IF EXISTS ai_queries;
-        DROP TABLE IF EXISTS vocabulary_reviews;
-        DROP TABLE IF EXISTS vocabulary;
-        DROP TABLE IF EXISTS query_history;
-        DROP TABLE IF EXISTS learning_records;
-        DROP TABLE IF EXISTS highlights;
-      `);
-
-      // highlights：所有学习对象的单一数据源
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS highlights (
-          id TEXT PRIMARY KEY,
-          video_path TEXT NOT NULL DEFAULT '',
-          video_title TEXT,
-          start_time REAL,
-          end_time REAL,
-          original_text TEXT NOT NULL,
-          context_before TEXT,
-          context_after TEXT,
-          explanation TEXT,
-          user_note TEXT,
-          language TEXT,
-          status TEXT DEFAULT 'learning',
-          ease REAL DEFAULT 2.5,
-          interval INTEGER DEFAULT 0,
-          repetitions INTEGER DEFAULT 0,
-          next_review TEXT,
-          last_review TEXT,
-          query_count INTEGER DEFAULT 1,
-          last_queried_at TEXT,
-          created_at TEXT DEFAULT (datetime('now')),
-          updated_at TEXT DEFAULT (datetime('now')),
-          UNIQUE(video_path, original_text)
-        );
-      `);
-
-      // 创建学习计划表
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS study_plans (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          plan_data TEXT NOT NULL,
-          structured_plan TEXT,
-          days INTEGER DEFAULT 7,
-          status TEXT DEFAULT 'active',
-          progress INTEGER DEFAULT 0,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-
-      // 故事 / TTS 表
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS stories (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          title TEXT,
-          body_en TEXT NOT NULL,
-          body_zh TEXT,
-          vocab_words TEXT,
-          style TEXT,
-          difficulty TEXT,
-          model TEXT,
-          chat_model TEXT,
-          voice TEXT,
-          audio_path TEXT,
-          audio_size INTEGER,
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-
-      // 已存在的旧 stories 表如果没有 chat_model 列，追加（SQLite 不支持 IF NOT EXISTS）。
-      try {
-        db.exec('ALTER TABLE stories ADD COLUMN chat_model TEXT');
-      } catch (_) {
-        /* 已有该列 */
-      }
-
-      // 索引
-      db.exec(`
-        CREATE INDEX IF NOT EXISTS idx_highlights_next_review ON highlights(next_review);
-        CREATE INDEX IF NOT EXISTS idx_highlights_status ON highlights(status);
-        CREATE INDEX IF NOT EXISTS idx_highlights_created_at ON highlights(created_at);
-        CREATE INDEX IF NOT EXISTS idx_study_plans_status ON study_plans(status);
-        CREATE INDEX IF NOT EXISTS idx_stories_created_at ON stories(created_at);
-      `);
-
-      console.log('[S1] highlights / study_plans 表就绪');
-    } catch (err) {
-      console.error('创建学习Agent表失败:', err);
-    }
-    
-    // 验证表是否成功创建
-    try {
-      const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all();
-      console.log('数据库中的表:', tables.map(t => t.name).join(', '));
-    } catch (err) {
-      console.error('获取表列表失败:', err);
-    }
+    const { schemaVersion } = initializeDatabase(db);
+    console.log('数据库就绪:', DB_PATH, 'schemaVersion=', schemaVersion);
   } catch (error) {
     console.error('数据库初始化失败:', error);
+    // initializeDatabase 是事务性的，但已打开的 SQLite 句柄仍需关闭，
+    // 否则 Windows 上文件会被占用，后续重试也无法重新打开。
+    if (db) {
+      try {
+        db.close();
+        console.log('数据库连接已关闭');
+      } catch (closeError) {
+        console.warn('关闭数据库连接失败:', closeError);
+      }
+    }
     db = null;
     state.db = null;
-    if (mainWindow) {
-      mainWindow.webContents.send('databaseInitError', { error: error.message, dbPath: DB_PATH });
-    }
+    databaseInitError = { error: error.message, dbPath: DB_PATH };
+    log.error('数据库初始化失败:', error);
   }
   let iconPath;
 
@@ -335,6 +204,10 @@ app.whenReady().then(async () => {
   mainWindow.webContents.on('did-finish-load', () => {
     console.log('页面加载完成 (did-finish-load)');
     if (mainWindow && !mainWindow.isDestroyed()) {
+      // 启动阶段初始化失败时 mainWindow 还未创建，等页面加载完成再上报。
+      if (databaseInitError) {
+        mainWindow.webContents.send('databaseInitError', databaseInitError);
+      }
       // 自动打开 DevTools 与注入 CSS 逻辑已移除
     } else {
        console.warn('尝试在 did-finish-load 中操作，但 mainWindow 已不存在');

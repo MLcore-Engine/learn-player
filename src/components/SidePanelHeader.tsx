@@ -2,6 +2,7 @@ import React from 'react';
 import TimeStats, { type TimeStatsProps } from './TimeStats';
 import OCRContainer from '../containers/OCRContainer';
 import OCRResultModal from './OCRResultModal';
+import TranscribeButton from './TranscribeButton';
 import { Box } from '@mui/material';
 import { useAI } from '../contexts/AppContext';
 import type { Language } from '../types/highlight';
@@ -48,15 +49,18 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
         }}
       >
         <Box sx={{ display: 'flex', flexDirection: 'row', justifyContent: 'space-between', gap: 2 }}>
-          <Box sx={{ flex: 1, width: '48%' }}>
-            <OCRContainer
-              onRecognize={onRecognize}
-              isLoading={ocrLoading}
-              videoReady={isVideoLoaded}
-              hasExternalSubtitles={hasExternalSubtitles}
-            />
+          <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <OCRContainer
+                onRecognize={onRecognize}
+                isLoading={ocrLoading}
+                videoReady={isVideoLoaded}
+                hasExternalSubtitles={hasExternalSubtitles}
+              />
+            </Box>
+            <TranscribeButton />
           </Box>
-          <Box sx={{ flex: 4, display: 'flex', justifyContent: 'flex-end' }}>
+          <Box sx={{ flex: '0 0 auto', display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
             <TimeStats {...timeStatsProps} smallFont horizontal />
           </Box>
         </Box>

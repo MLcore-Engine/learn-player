@@ -1,8 +1,9 @@
 import { useCallback, useState, useRef } from 'react';
 import { useAI, useVideo } from '../contexts/AppContext';
-import aiService from '../services/aiService';
+import aiService, { cancelAIStream } from '../services/aiService';
 import { createHighlight, findCachedExplanation } from '../services/highlightService';
 import type { Language } from '../types/highlight';
+import { useThrottledTextSetter } from './useThrottledTextSetter';
 
 type OcrStatus = 'idle' | 'loading' | 'success' | 'error';
 
@@ -38,7 +39,10 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
   const [explainLoading, setExplainLoading] = useState<boolean>(false);
   // 追踪正在进行的 explain 请求，防止返回字幕/并发请求后，旧流的 onDelta 回写
   const generationRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
+  const streamRequestIdRef = useRef<string | null>(null);
   const { setSelectedText, setExplanation, setLoading: setAiLoading } = useAI();
+  const streamText = useThrottledTextSetter(setExplanation);
   const { isLoaded: isVideoLoaded, playerRef, videoPath } = useVideo();
 
   const handleOCRRecognize = useCallback(
@@ -110,13 +114,14 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
   const handleExplain = useCallback(
     async (lang: Language, selectedText: string, startTimeFromSubtitle?: number | null): Promise<void> => {
       // C2: 防止并发调用（双击、切换语言时旧请求还在跑）
-      if (explainLoading) return;
+      if (inFlightRef.current) return;
 
       const text = selectedText || ocrResult;
       if (!text) {
         alert('没有可解释的文字');
         return;
       }
+      inFlightRef.current = true;
 
       // H3: 每次 explain 分配一个 generation
       const gen = ++generationRef.current;
@@ -126,7 +131,7 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
       setSelectedText(text);
       let streamSucceeded = false;
       try {
-        setExplanation('');
+        streamText.reset('');
         const player = playerRef.current as unknown as { currentTime?: () => number } | null;
         const currentTime = startTimeFromSubtitle ?? player?.currentTime?.() ?? null;
 
@@ -145,6 +150,7 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
         }
         if (cached) {
           if (gen !== generationRef.current) return;
+          streamText.flush();
           setExplanation(cached);
           try {
             const r = await createHighlight({
@@ -165,9 +171,18 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
         const explanation = await aiService.streamExplanation(
           text,
           {
+            onStart: (requestId: string) => {
+              if (gen !== generationRef.current) {
+                // Cancelled while config/IPC was still starting: abort as soon
+                // as the main process gives us the id.
+                void cancelAIStream(requestId);
+                return;
+              }
+              streamRequestIdRef.current = requestId;
+            },
             onDelta: (_piece: string, full: string) => {
               if (gen !== generationRef.current) return;
-              setExplanation(full);
+              streamText.push(full);
             }
           },
           {
@@ -178,6 +193,7 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
         );
 
         if (gen !== generationRef.current) return;
+        streamText.flush();
         streamSucceeded = true;
 
         try {
@@ -199,23 +215,31 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
         console.error('AI解释失败:', error);
         if (!streamSucceeded && gen === generationRef.current) {
           setSelectedText('');
-          setExplanation('');
+          streamText.reset('');
         }
       } finally {
         if (gen === generationRef.current) {
+          inFlightRef.current = false;
+          streamRequestIdRef.current = null;
+          streamText.flush();
           setAiLoading(false);
           setExplainLoading(false);
         }
       }
     },
-    [explainLoading, ocrResult, setAiLoading, setExplanation, setSelectedText, playerRef, videoPath]
+    [ocrResult, setAiLoading, setExplanation, setSelectedText, playerRef, videoPath, streamText]
   );
 
   const cancelExplain = useCallback((): void => {
     generationRef.current++;
+    const requestId = streamRequestIdRef.current;
+    streamRequestIdRef.current = null;
+    if (requestId) void cancelAIStream(requestId);
+    inFlightRef.current = false;
+    streamText.reset('');
     setExplainLoading(false);
     setAiLoading(false);
-  }, [setAiLoading]);
+  }, [setAiLoading, streamText]);
 
   const handleCloseModal = useCallback((): void => {
     setOcrModalOpen(false);

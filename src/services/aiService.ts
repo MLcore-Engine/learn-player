@@ -1,6 +1,7 @@
 import axios, { AxiosError } from 'axios';
 import { ipcClient } from './ipcClient';
 import resolveAiConfig from './aiConfigService';
+import { withReasoningEffort } from './reasoning';
 import type { ExplanationOptions, StreamHandlers } from '../types/ai';
 import type { Highlight, Language } from '../types/highlight';
 
@@ -56,19 +57,74 @@ interface StreamErrorPayload {
   message: string;
 }
 
-type StreamEventPayload = StreamDeltaPayload | StreamCompletePayload | StreamErrorPayload;
+interface StreamHeartbeatPayload {
+  requestId: string;
+  type: 'heartbeat';
+}
+
+type StreamEventPayload =
+  | StreamDeltaPayload
+  | StreamCompletePayload
+  | StreamErrorPayload
+  | StreamHeartbeatPayload;
 
 interface ExplanationRequestOptions extends ExplanationOptions {
   model?: string;
   stream?: boolean;
   temperature?: number;
   max_tokens?: number;
+  /** StepFun reasoning depth; omitted automatically for unsupported models/endpoints. */
+  reasoning_effort?: string;
 }
+
+/** onStart exposes the main-process request id without changing the Promise API. */
+export interface AIStreamHandlers extends StreamHandlers {
+  onStart?: (requestId: string) => void;
+}
+
+const MAX_PENDING_BUCKETS = 16;
+const MAX_EVENTS_PER_BUCKET = 128;
+const MAX_CANCELLED_REQUESTS = 100;
+const cancelledRequestIds = new Set<string>();
+
+const abortIpcStream = async (requestId: string): Promise<void> => {
+  try {
+    const result = await ipcClient.abortAIStream(requestId);
+    if (result && result.success === false) {
+      console.warn('取消 AI 流式请求失败:', result.error || '主进程未接受取消请求');
+    }
+  } catch (error) {
+    console.warn('取消 AI 流式请求失败:', error);
+  }
+};
+
+/**
+ * Cancel both the renderer listener and the upstream main-process stream.
+ * The marker is retained until the stream settles so a late complete event
+ * cannot append cancelled output to the shared conversation context.
+ */
+export const cancelAIStream = async (requestId: string): Promise<void> => {
+  cancelledRequestIds.add(requestId);
+  if (cancelledRequestIds.size > MAX_CANCELLED_REQUESTS) {
+    const oldest = cancelledRequestIds.values().next().value;
+    if (oldest) cancelledRequestIds.delete(oldest);
+  }
+  await abortIpcStream(requestId);
+};
+
+const createAbortError = (): Error => {
+  const error = new Error('AI 流式请求已取消');
+  error.name = 'AbortError';
+  return error;
+};
 
 const defaultConfig: AiServiceConfig = {
   apiKey: '',
   apiUrl: 'https://api.stepfun.com/v1/chat/completions',
-  model: 'step-2-mini'
+  // step-5 with reasoning_effort=low: measured 0.67s to first content for a
+  // word lookup, versus 8.4s for step-3.5-flash (which streams ~2.2k reasoning
+  // characters first). Override via options.model when deeper reasoning is needed.
+  model: 'step-5'
 };
 
 // 主 prompt 内容
@@ -229,9 +285,10 @@ Do not use Chinese.
 Use only American English.
 Make sure your explanation focuses on the word's usage and context in everyday, native-level American English.`;
 
-class AIService {
+export class AIService {
   private config: AiServiceConfig;
   private context: ContextMessage[];
+  private contextGeneration = 0;
 
   constructor(config: AiServiceConstructorOptions = {}) {
     this.config = {
@@ -273,6 +330,7 @@ class AIService {
   }
 
   async getExplanation(text: string, options: ExplanationRequestOptions = {}): Promise<string> {
+    const generation = ++this.contextGeneration;
     try {
       const raw = typeof text === 'string' ? text : '';
       const normalized = raw.trim();
@@ -290,13 +348,18 @@ class AIService {
       this.addContextMessage('system', systemPrompt);
       this.addContextMessage('user', text);
 
-      const requestData = {
-        model: options.model || model,
-        messages: this.context,
-        stream: options.stream !== undefined ? options.stream : false,
-        temperature: options.temperature ?? 0.7,
-        max_tokens: options.max_tokens ?? 2000
-      };
+      const requestData = withReasoningEffort(
+        {
+          model: options.model || model,
+          messages: this.context,
+          stream: options.stream !== undefined ? options.stream : false,
+          temperature: options.temperature ?? 0.7,
+          max_tokens: options.max_tokens ?? 4096
+        },
+        options.model || model,
+        apiUrl,
+        options.reasoning_effort
+      );
 
       let data: ChatCompletionResponse | undefined;
       if (ipcClient.isAvailable()) {
@@ -327,7 +390,9 @@ class AIService {
         throw new Error('无法解析服务器响应');
       }
 
-      this.addContextMessage('assistant', result);
+      if (generation === this.contextGeneration) {
+        this.addContextMessage('assistant', result);
+      }
 
       return result;
     } catch (error) {
@@ -357,7 +422,7 @@ class AIService {
 
   async streamExplanation(
     text: string,
-    handlers: StreamHandlers = {},
+    handlers: AIStreamHandlers = {},
     options: ExplanationRequestOptions = {}
   ): Promise<string> {
     if (!ipcClient.isAvailable()) {
@@ -367,9 +432,9 @@ class AIService {
     const raw = typeof text === 'string' ? text : '';
     const normalized = raw.trim();
 
+    const generation = ++this.contextGeneration;
     const { apiKey, apiUrl, model } = await this.getApiConfig();
 
-    this.clearContext();
     let systemPrompt: string;
     if (options.language === 'en') {
       systemPrompt = SYSTEM_PROMPT_EN;
@@ -377,56 +442,158 @@ class AIService {
       const isSentenceInput = isSentence(normalized);
       systemPrompt = isSentenceInput ? FINAL_SYSTEM_PROMPT_ZH_SENTENCE : FINAL_SYSTEM_PROMPT_ZH;
     }
-    this.addContextMessage('system', systemPrompt);
-    this.addContextMessage('user', text);
+    const requestMessages: ContextMessage[] = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: text }
+    ];
 
-    const requestData = {
-      model: options.model || model,
-      messages: this.context,
-      stream: true,
-      temperature: options.temperature ?? 0.7,
-      max_tokens: options.max_tokens ?? 2000
-    };
+    const requestData = withReasoningEffort(
+      {
+        model: options.model || model,
+        messages: requestMessages,
+        stream: true,
+        temperature: options.temperature ?? 0.7,
+        max_tokens: options.max_tokens ?? 4096
+      },
+      options.model || model,
+      apiUrl,
+      options.reasoning_effort
+    );
 
     let fullText = '';
     let unsubscribe: (() => void) | null = null;
 
     return new Promise<string>((resolve, reject) => {
-      (async () => {
+      let requestId: string | undefined;
+      // Events can arrive before performAIStream resolves. Bucket them by id so
+      // concurrent streams cannot consume one another's early deltas.
+      const pendingEvents = new Map<string, StreamEventPayload[]>();
+      let settled = false;
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const cleanup = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = null;
+        if (unsubscribe) unsubscribe();
+        unsubscribe = null;
+        pendingEvents.clear();
+        if (requestId) cancelledRequestIds.delete(requestId);
+      };
+      const armIdleTimeout = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          if (requestId) void abortIpcStream(requestId);
+          finish(new Error('AI 流式响应超时'));
+        }, 120000);
+      };
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (error) reject(error);
+        else resolve(fullText);
+      };
+
+      const bufferEvent = (payload: StreamEventPayload): void => {
+        if (!payload.requestId) return;
+        let bucket = pendingEvents.get(payload.requestId);
+        if (!bucket) {
+          if (pendingEvents.size >= MAX_PENDING_BUCKETS) {
+            const oldestId = pendingEvents.keys().next().value;
+            if (oldestId) pendingEvents.delete(oldestId);
+          }
+          bucket = [];
+          pendingEvents.set(payload.requestId, bucket);
+        }
+        if (payload.type === 'complete' || payload.type === 'error') {
+          // Terminal events are never discarded in favour of more deltas.
+          const existingTerminal = bucket.findIndex(
+            event => event.type === 'complete' || event.type === 'error'
+          );
+          if (existingTerminal >= 0) bucket.splice(existingTerminal, 1);
+        } else if (bucket.length >= MAX_EVENTS_PER_BUCKET) {
+          return;
+        }
+        bucket.push(payload);
+      };
+
+      const handleEvent = (payload: StreamEventPayload): void => {
+        if (settled) return;
+        if (cancelledRequestIds.has(payload.requestId)) {
+          finish(createAbortError());
+          return;
+        }
+        // Heartbeats and future event types still prove the request is alive.
+        armIdleTimeout();
+        try {
+          if (payload.type === 'delta') {
+            const piece = typeof payload.content === 'string' ? payload.content : '';
+            fullText += piece;
+            handlers.onDelta?.(piece, fullText);
+          } else if (payload.type === 'complete') {
+            if (generation === this.contextGeneration) {
+              this.context = [
+                ...requestMessages,
+                { role: 'assistant', content: fullText }
+              ];
+            }
+            handlers.onDone?.(fullText, payload);
+            finish();
+          } else if (payload.type === 'error') {
+            handlers.onError?.(payload.message);
+            finish(new Error(payload.message || '流式错误'));
+          }
+          // heartbeat and unknown types intentionally have no output effect.
+        } catch (error) {
+          if (requestId) void abortIpcStream(requestId);
+          finish(error instanceof Error ? error : new Error('处理流事件失败'));
+        }
+      };
+
+      // Subscribe before invoking: fast local providers can emit deltas before
+      // the invoke promise resolves, which the previous ordering silently lost.
+      unsubscribe = ipcClient.onAiStream((...args: unknown[]) => {
+        const payload = args[0] as StreamEventPayload | undefined;
+        if (!payload || typeof payload.requestId !== 'string') return;
+        if (requestId === undefined) {
+          if (payload.type === 'delta' || payload.type === 'complete' ||
+              payload.type === 'error' || payload.type === 'heartbeat') {
+            bufferEvent(payload);
+          }
+          return;
+        }
+        if (payload.requestId !== requestId) return;
+        handleEvent(payload);
+      });
+      armIdleTimeout();
+
+      void (async () => {
         try {
           const result = await ipcClient.performAIStream(requestData, apiUrl, apiKey);
+          if (settled) return;
           if (!result || result.success !== true) {
             throw new Error(result?.error || '主进程 AI 流式请求失败');
           }
-          const { requestId } = result;
-
-          unsubscribe = ipcClient.onAiStream((...args: unknown[]) => {
-            try {
-              const payload = args[0] as StreamEventPayload | undefined;
-              if (!payload || payload.requestId !== requestId) return;
-              if (payload.type === 'delta') {
-                const piece = payload.content || '';
-                fullText += piece;
-                if (typeof handlers.onDelta === 'function') handlers.onDelta(piece, fullText);
-              } else if (payload.type === 'complete') {
-                this.addContextMessage('assistant', fullText);
-                if (typeof handlers.onDone === 'function') handlers.onDone(fullText, payload);
-                // 持久化（createHighlight）由 useExplainFlow 在 await 后统一处理；
-                // 不在 service 层重复写库。
-                if (unsubscribe) unsubscribe();
-                resolve(fullText);
-              } else if (payload.type === 'error') {
-                if (typeof handlers.onError === 'function') handlers.onError(payload.message);
-                if (unsubscribe) unsubscribe();
-                reject(new Error(payload.message || '流式错误'));
-              }
-            } catch (ee) {
-              console.error('处理流事件失败:', ee);
-            }
-          });
+          if (!result.requestId) throw new Error('主进程未返回 AI 流式请求 ID');
+          requestId = result.requestId;
+          handlers.onStart?.(requestId);
+          if (cancelledRequestIds.has(requestId)) {
+            void abortIpcStream(requestId);
+            finish(createAbortError());
+            return;
+          }
+          const buffered = pendingEvents.get(requestId) || [];
+          pendingEvents.delete(requestId);
+          // Replay through the exact same handler as live events, including
+          // onError and idle-timeout reset semantics.
+          for (const payload of buffered) {
+            handleEvent(payload);
+            if (settled) break;
+          }
         } catch (error) {
-          if (unsubscribe) unsubscribe();
-          reject(error);
+          if (settled) return;
+          if (requestId) void abortIpcStream(requestId);
+          finish(error instanceof Error ? error : new Error('AI 流式请求失败'));
         }
       })();
     });

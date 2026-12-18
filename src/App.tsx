@@ -64,7 +64,7 @@ const AppContent: React.FC = () => {
           overflow: 'hidden'
         }}
       >
-        <VideoContainer onPlayerReady={handlePlayerReady} />
+        <VideoContainer onPlayerReady={handlePlayerReady} onSubtitlesChange={setHasExternalSubtitles} />
 
         <AIProviders>
           <SidePanel hasExternalSubtitles={hasExternalSubtitles} />
