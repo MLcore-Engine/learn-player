@@ -89,6 +89,7 @@ export const IPC_CHANNELS = {
     getHighlightsStats: 'getHighlightsStats',
     getHighlightsDailyCount: 'getHighlightsDailyCount',
     getTodayHighlights: 'getTodayHighlights',
+    getHighlightsByDate: 'getHighlightsByDate',
     generateTTS: 'generateTTS',
     readAudioFile: 'readAudioFile',
     saveStory: 'saveStory',
@@ -245,6 +246,7 @@ export interface IpcClient {
   getHighlightsStats: () => Promise<HighlightsStats>;
   getHighlightsDailyCount: (options: { days?: number }) => Promise<HighlightDailyCount[] | { error: string }>;
   getTodayHighlights: () => Promise<Highlight[] | { error: string }>;
+  getHighlightsByDate: (date: string) => Promise<Highlight[] | { error: string }>;
 
   // 故事 / TTS
   generateTTS: (payload: GenerateTTSPayload) => Promise<GenerateTTSResult>;
@@ -340,6 +342,7 @@ export const ipcClient: IpcClient = {
   getHighlightsStats: () => invoke(IPC_CHANNELS.invoke.getHighlightsStats),
   getHighlightsDailyCount: (options) => invoke(IPC_CHANNELS.invoke.getHighlightsDailyCount, options),
   getTodayHighlights: () => invoke(IPC_CHANNELS.invoke.getTodayHighlights),
+  getHighlightsByDate: (date) => invoke(IPC_CHANNELS.invoke.getHighlightsByDate, { date }),
 
   generateTTS: (payload) => invoke(IPC_CHANNELS.invoke.generateTTS, payload),
   readAudioFile: (filePath) => invoke(IPC_CHANNELS.invoke.readAudioFile, filePath),

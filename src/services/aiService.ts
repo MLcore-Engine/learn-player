@@ -599,19 +599,19 @@ export class AIService {
     });
   }
 
-  async generateVocabularyStory(): Promise<string> {
-    let records: { query: string }[] = [];
-    if (ipcClient.isAvailable()) {
+  async generateVocabularyStory(inputWords?: string[]): Promise<string> {
+    let wordsList = (inputWords || []).map(word => word.trim()).filter(Boolean);
+    if (inputWords === undefined && ipcClient.isAvailable()) {
       const todayHighlights = await ipcClient.getTodayHighlights();
       if (Array.isArray(todayHighlights)) {
-        records = (todayHighlights as Highlight[]).map(h => ({ query: h.original_text }));
+        wordsList = (todayHighlights as Highlight[]).map(h => h.original_text.trim()).filter(Boolean);
       }
     }
-    if (records.length === 0) {
-      throw new Error('今天还没新增单词，无法生成故事');
+    if (wordsList.length === 0) {
+      throw new Error('所选日期还没有新增单词，无法生成故事');
     }
-    const words = records.map(r => r.query).join('\n');
-    const prompt = `这是我今天学到的所有词汇：
+    const words = [...new Set(wordsList)].join('\n');
+    const prompt = `这是我学到的词汇：
 ${words}
 
 请将这些词汇编写成一个简单而易懂、富有意义的英文段落，突出这些词汇的特点。每句话后面都给出中文翻译，并将生成的段落放入到 <shengcheng> 和 </shengcheng> 标签中。`;

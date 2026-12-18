@@ -537,6 +537,25 @@ d('主进程 IPC 集成测试', () => {
     });
   });
 
+  describe('按日期查询学习记录', () => {
+    it('只返回所选本地日期的记录，并拒绝非法日期', () => {
+      invoke('createHighlight', { video_path: '/v.mp4', original_text: 'today word' });
+      invoke('createHighlight', { video_path: '/v.mp4', original_text: 'yesterday word' });
+      ctx!.db.prepare("UPDATE highlights SET created_at = datetime('now', 'localtime', '-1 day') WHERE original_text = 'yesterday word'").run();
+      const localKey = (offset = 0) => {
+        const d = new Date();
+        d.setDate(d.getDate() + offset);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+      const today = invoke('getHighlightsByDate', { date: localKey() });
+      expect(today.map((row: { original_text: string }) => row.original_text)).toEqual(['today word']);
+      const yesterday = invoke('getHighlightsByDate', { date: localKey(-1) });
+      expect(yesterday.map((row: { original_text: string }) => row.original_text)).toEqual(['yesterday word']);
+      expect(invoke('getHighlightsByDate', { date: '2026-02-30' })).toEqual({ error: '日期无效' });
+      expect(invoke('getHighlightsByDate', { date: 'bad' })).toEqual({ error: '日期格式无效，应为 YYYY-MM-DD' });
+    });
+  });
+
   describe('字典状态与自选文件', () => {
     it('默认（未配置）时 isCustom=false 且指向默认路径', () => {
       const r = invoke('getDictionaryStatus');
