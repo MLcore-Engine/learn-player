@@ -6,7 +6,7 @@ interface StepFunRequestData {
   messages: Array<{
     role: string;
     content: Array<
-      | { type: 'image_url'; image_url: { url: string } }
+      | { type: 'image_url'; image_url: { url: string; detail: 'high' } }
       | { type: 'text'; text: string }
     >;
   }>;
@@ -19,7 +19,35 @@ interface CustomOcrRequestData {
   mode: string;
   image: string;
   language: string;
-  meta: { region: string; scale: number };
+  meta: { region: string; scale: number; cropTopPercent: number; cropBottomPercent: number };
+}
+
+export const DEFAULT_OCR_MODEL = 'step-1o-turbo-vision';
+/**
+ * step-1o-turbo-vision is only served on the standard API channel. Accounts on
+ * the Step Plan channel (or keys without access to that model) get a 404 /
+ * "does not exist" error, so we retry once with a multimodal model that is
+ * available on both channels.
+ */
+export const OCR_FALLBACK_MODEL = 'step-3.7-flash';
+const MODEL_UNAVAILABLE = /status code 404|does not exist|no access|model_not_found|not found/i;
+const MAX_IMAGE_EDGE = 2048;
+const OCR_CACHE_LIMIT = 50;
+const ocrCache = new Map<string, string>();
+
+export interface SubtitleOcrOptions {
+  /** Optional renderer-side override for the default vision model. */
+  model?: string;
+}
+
+interface CropDescription {
+  topPercent: number;
+  bottomPercent: number;
+  heightPercent: number;
+}
+
+export function clearOcrCache(): void {
+  ocrCache.clear();
 }
 
 interface OcrResponsePayload {
@@ -29,7 +57,12 @@ interface OcrResponsePayload {
   choices?: Array<{ message?: { content?: string } }>;
 }
 
-async function recognizeViaServer(imageDataUrl: string): Promise<string> {
+async function recognizeViaServer(
+  imageDataUrl: string,
+  model: string,
+  crop: CropDescription,
+  scaleFactor: number
+): Promise<string> {
   if (!ipcClient.isAvailable()) {
     throw new Error('electronAPI 不可用');
   }
@@ -51,21 +84,22 @@ async function recognizeViaServer(imageDataUrl: string): Promise<string> {
   if (isStepFun) {
     performUrl = baseUrl;
     requestData = {
-      model: 'step-1v-8k',
+      model,
       messages: [
         {
           role: 'user',
           content: [
-            { type: 'image_url', image_url: { url: imageDataUrl } },
+            { type: 'image_url', image_url: { url: imageDataUrl, detail: 'high' } },
             {
               type: 'text',
-              text: 'Please extract and return ONLY the English subtitle text from the bottom area of this image. Focus on the subtitle region (typically bottom 15-18% of the image). Remove timestamps, speaker labels, or formatting codes. Return only clean English text. If none, return empty string.'
+              text: `This image is already cropped to the subtitle band: source-video vertical range ${crop.topPercent.toFixed(1)}%–${crop.bottomPercent.toFixed(1)}% (band height ${crop.heightPercent.toFixed(1)}%). Extract and return ONLY the English subtitle text visible in this image. Preserve line breaks between subtitle lines. Remove timestamps, speaker labels, and formatting codes. Return only clean English text. If no subtitle is visible, return an empty string.`
             }
           ]
         }
       ],
       temperature: 0.1,
-      max_tokens: 500
+      // Also safe when a reasoning-capable vision model is configured.
+      max_tokens: 2000
     };
   } else {
     performUrl = baseUrl;
@@ -79,7 +113,12 @@ async function recognizeViaServer(imageDataUrl: string): Promise<string> {
       mode: 'ocr',
       image: imageDataUrl,
       language: 'eng',
-      meta: { region: 'bottom_10_percent', scale: 2 }
+      meta: {
+        region: `bottom_${crop.heightPercent.toFixed(1)}_percent`,
+        scale: Number(scaleFactor.toFixed(3)),
+        cropTopPercent: crop.topPercent,
+        cropBottomPercent: crop.bottomPercent
+      }
     };
   }
 
@@ -114,23 +153,63 @@ function postprocessOcrText(text: string): string {
   return cleanedText;
 }
 
-export async function recognizeSubtitleFromVideo(videoElement: HTMLVideoElement): Promise<string> {
-  if (!videoElement.videoWidth || !videoElement.videoHeight) {
+export async function recognizeSubtitleFromVideo(
+  videoElement: HTMLVideoElement,
+  currentTime = videoElement.currentTime,
+  options: SubtitleOcrOptions = {}
+): Promise<string> {
+  const width = videoElement.videoWidth;
+  const height = videoElement.videoHeight;
+  if (!width || !height) {
     throw new Error('视频尺寸未就绪');
+  }
+
+  const displayWidth = videoElement.clientWidth;
+  const displayHeight = videoElement.clientHeight;
+  const frameTime = Number.isFinite(currentTime) ? currentTime : videoElement.currentTime;
+
+  // Keep at least 15% of the source frame: large displays previously reduced
+  // the band enough to cut off subtitles. The band uses source-video coordinates.
+  const maxCropPixels = 240;
+  const displayScale = displayWidth > 0 && displayHeight > 0
+    ? Math.min(displayWidth / width, displayHeight / height)
+    : 1;
+  const cropFraction = Math.min(0.20, Math.max(0.15, maxCropPixels / Math.max(1, height * displayScale)));
+  const cropHeight = Math.max(1, Math.floor(height * cropFraction));
+  const startY = Math.max(0, height - cropHeight - Math.floor(height * 0.03));
+  const scaleFactor = Math.min(2, MAX_IMAGE_EDGE / Math.max(width, cropHeight));
+  const crop: CropDescription = {
+    topPercent: (startY / height) * 100,
+    bottomPercent: ((startY + cropHeight) / height) * 100,
+    heightPercent: (cropHeight / height) * 100
+  };
+
+  // Millisecond time + display geometry + actual source crop prevent a scaled
+  // window or a nearby frame from reusing the wrong OCR result.
+  const cacheKey = JSON.stringify([
+    videoElement.currentSrc || videoElement.src,
+    frameTime.toFixed(3),
+    width,
+    height,
+    displayWidth,
+    displayHeight,
+    startY,
+    cropHeight,
+    scaleFactor,
+    options.model || DEFAULT_OCR_MODEL
+  ]);
+  const cached = ocrCache.get(cacheKey);
+  if (cached !== undefined) {
+    if (ocrCache.size >= OCR_CACHE_LIMIT) ocrCache.delete(ocrCache.keys().next().value ?? '');
+    ocrCache.delete(cacheKey);
+    ocrCache.set(cacheKey, cached);
+    return cached;
   }
 
   await new Promise(resolve => setTimeout(resolve, 100));
 
-  const width = videoElement.videoWidth;
-  const height = videoElement.videoHeight;
-
-  console.log('【OCR】视频尺寸:', {
-    width, height,
-    displayWidth: videoElement.clientWidth,
-    displayHeight: videoElement.clientHeight
-  });
-
-  const cropHeight = Math.floor(height * 0.20);
+  console.log('【OCR】视频尺寸:', { width, height, displayWidth, displayHeight });
+  console.log('【OCR】截图区域:', { startY, cropHeight, height, crop });
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -140,15 +219,11 @@ export async function recognizeSubtitleFromVideo(videoElement: HTMLVideoElement)
     throw new Error('Canvas context unavailable');
   }
 
-  const startY = Math.max(0, height - cropHeight - Math.floor(height * 0.03));
-  console.log('【OCR】截图区域:', { startY, cropHeight, height });
-
   ctx.drawImage(videoElement, 0, startY, width, cropHeight, 0, 0, width, cropHeight);
 
-  const scaleFactor = 2;
   const scaledCanvas = document.createElement('canvas');
-  const scaledWidth = width * scaleFactor;
-  const scaledHeight = cropHeight * scaleFactor;
+  const scaledWidth = Math.max(1, Math.round(width * scaleFactor));
+  const scaledHeight = Math.max(1, Math.round(cropHeight * scaleFactor));
   scaledCanvas.width = scaledWidth;
   scaledCanvas.height = scaledHeight;
   const scaledCtx = scaledCanvas.getContext('2d');
@@ -172,13 +247,27 @@ export async function recognizeSubtitleFromVideo(videoElement: HTMLVideoElement)
 
   scaledCtx.putImageData(imageData, 0, 0);
 
-  const dataUrl = scaledCanvas.toDataURL('image/jpeg', 0.6);
+  // The thresholded subtitle image is binary, so PNG stays small without
+  // introducing JPEG artifacts into small text.
+  const dataUrl = scaledCanvas.toDataURL('image/png');
 
+  const primaryModel = options.model || DEFAULT_OCR_MODEL;
   try {
-    const serverText = await recognizeViaServer(dataUrl);
+    let serverText: string;
+    try {
+      serverText = await recognizeViaServer(dataUrl, primaryModel, crop, scaleFactor);
+    } catch (primaryError) {
+      const message = (primaryError as Error)?.message || '';
+      if (primaryModel === OCR_FALLBACK_MODEL || !MODEL_UNAVAILABLE.test(message)) {
+        throw primaryError;
+      }
+      console.warn(`【OCR】模型 ${primaryModel} 不可用，改用 ${OCR_FALLBACK_MODEL} 重试`);
+      serverText = await recognizeViaServer(dataUrl, OCR_FALLBACK_MODEL, crop, scaleFactor);
+    }
     const cleanedServerText = postprocessOcrText(serverText);
     if (cleanedServerText) {
-      console.log('【OCR】服务端识别结果:', cleanedServerText);
+      if (ocrCache.size >= OCR_CACHE_LIMIT) ocrCache.delete(ocrCache.keys().next().value ?? '');
+      ocrCache.set(cacheKey, cleanedServerText);
       return cleanedServerText;
     }
   } catch (e) {

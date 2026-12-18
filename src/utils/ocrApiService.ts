@@ -19,7 +19,7 @@ const defaultOcrConfig: OcrConfig = {
   apiKey: '',
   apiUrl: 'https://api.stepfun.com/v1/chat/completions',
   ocrEndpoint: '/api/vision-ocr',
-  model: 'step-1v-8k'
+  model: 'step-1o-turbo-vision'
 };
 
 export interface OcrApiOptions {
@@ -82,7 +82,7 @@ export class OcrApiService {
           {
             role: 'user',
             content: [
-              { type: 'image_url', image_url: { url: imageDataUrl } },
+              { type: 'image_url', image_url: { url: imageDataUrl, detail: 'high' } },
               {
                 type: 'text',
                 text: 'Please extract and return ONLY the English subtitle text from the bottom area of this image. Focus on the subtitle region (typically bottom 15-18% of the image). Remove any timestamps, speaker labels, or formatting codes. Return only the clean English text content, nothing else. If no subtitle text is visible, return empty string.'
@@ -91,7 +91,8 @@ export class OcrApiService {
           }
         ],
         temperature: 0.1,
-        max_tokens: 500
+        // Leave room for reasoning when a multimodal reasoning model is selected.
+        max_tokens: 2000
       };
 
       let data: VisionResponse | undefined;

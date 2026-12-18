@@ -125,23 +125,23 @@ export interface ModelOption {
   supportsInstruction?: boolean;
 }
 
-/** StepFun 对话/文本生成模型 — 用来生成故事文本（与 TTS 模型无关）。 */
+/** StepFun 在架对话/文本生成模型 — 用来生成故事文本（与 TTS 模型无关）。 */
 export const STEP_CHAT_MODELS: ModelOption[] = [
-  { id: 'step-2-mini', label: 'step-2-mini', hint: '默认 · 非推理型，直接输出，快且稳定' },
-  { id: 'step-2-16k', label: 'step-2-16k', hint: '非推理型 · 更长上下文，适合长故事/多轮对话' },
-  { id: 'step-1-8k', label: 'step-1-8k', hint: '非推理型 · 稳定但较旧' },
-  { id: 'step-3.5-flash', label: 'step-3.5-flash', hint: '推理型 · 质量高但首字延迟大，需大 max_tokens' },
-  { id: 'step-3', label: 'step-3', hint: '推理型 · 质量最高，延迟更大' }
+  { id: 'step-5', label: 'step-5', hint: '默认 · 1M 上下文，实测首字 0.7s（reasoning_effort=low）' },
+  { id: 'step-5-preview', label: 'step-5-preview', hint: '1M 上下文 · 支持 reasoning_effort' },
+  { id: 'step-3.5-flash', label: 'step-3.5-flash', hint: '256K 文本推理 · 实测首字 8s，token 消耗约 10 倍' },
+  { id: 'step-3.5-flash-2603', label: 'step-3.5-flash-2603', hint: '256K 上下文 · 文本推理模型' },
+  { id: 'step-3.7-flash', label: 'step-3.7-flash', hint: '256K · 多模态推理模型' },
+  { id: 'step-1o-turbo-vision', label: 'step-1o-turbo-vision', hint: '32K · 图片/视频输入，仅文本输出' }
 ];
 
 /** StepFun TTS 模型 — 用来把文本转语音（与对话模型无关）。 */
 export const STEP_TTS_MODELS: ModelOption[] = [
   { id: 'stepaudio-2.5-tts', label: 'stepaudio-2.5-tts', hint: '默认 · 效果最好，支持 instruction 控制口音/风格', supportsInstruction: true },
-  { id: 'step-tts-2', label: 'step-tts-2', hint: '英文重音/连读接近母语，质量高' },
   { id: 'step-tts-mini', label: 'step-tts-mini', hint: '轻量、快速、便宜' }
 ];
 
-export const DEFAULT_CHAT_MODEL = 'step-2-mini';
+export const DEFAULT_CHAT_MODEL = 'step-5';
 export const DEFAULT_TTS_VOICE = 'boyinnansheng';
 export const DEFAULT_TTS_MODEL = 'stepaudio-2.5-tts';
 export const DEFAULT_INSTRUCTION = 'Speak in a clear, neutral American English accent with natural intonation.';
