@@ -15,6 +15,8 @@
  *
  * @jest-environment node
  */
+import { findSubtitleAtTime } from '../utils/subtitleTiming';
+
 jest.useFakeTimers();
 
 // videoFrameExtractor 会 require('electron')，这里必须打桩
@@ -173,6 +175,20 @@ d('主进程 IPC 集成测试', () => {
       ctx?.db.close();
     } catch {
       /* ignore */
+    }
+  });
+
+  it('reuses prepared statements for repeated queries', () => {
+    const prepareSpy = jest.spyOn(ctx!.db, 'prepare');
+    try {
+      invoke('getHighlightsStats');
+      invoke('getHighlightsStats');
+      const countCalls = prepareSpy.mock.calls.filter(([sql]) =>
+        String(sql).trim() === 'SELECT COUNT(*) as count FROM highlights'
+      );
+      expect(countCalls).toHaveLength(1);
+    } finally {
+      prepareSpy.mockRestore();
     }
   });
 
@@ -428,19 +444,66 @@ d('主进程 IPC 集成测试', () => {
       return p2;
     };
 
-    it('.srt 正常解析并回传字幕', () => {
-      const f = write('.srt', '1\n00:00:01,000 --> 00:00:03,000\nHello world\n');
+    it('.srt 用真实 parseSync 输出归一化为扁平秒结构并按 start 排序', () => {
+      // 故意乱序，且时间带毫秒：parseSync 返回 {type:'cue', data:{start:ms,end:ms,text}}
+      const f = write(
+        '.srt',
+        '1\n00:00:02,000 --> 00:00:03,500\nSecond\n\n' +
+          '2\n00:00:01,500 --> 00:00:02,500\nFirst\n\n' +
+          '3\n00:00:00,250 --> 00:00:01,000\nZero\n'
+      );
       const sent = emit('loadSubtitle', { subtitlePath: f });
       expect(sent[0].data.success).toBe(true);
-      expect(sent[0].data.subtitles).toHaveLength(1);
-      expect(sent[0].data.subtitles[0].data.text).toBe('Hello world');
+      expect(sent[0].data.subtitles).toEqual([
+        { start: 0.25, end: 1, text: 'Zero' },
+        { start: 1.5, end: 2.5, text: 'First' },
+        { start: 2, end: 3.5, text: 'Second' }
+      ]);
+      // 断言不再是原始嵌套结构
+      expect(sent[0].data.subtitles[0]).not.toHaveProperty('data');
+      expect(sent[0].data.subtitles[0]).not.toHaveProperty('type');
       fs.unlinkSync(f);
     });
 
-    it('.vtt 正常解析并回传字幕', () => {
-      const f = write('.vtt', 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello vtt\n');
+    it('.vtt 过滤 header/NOTE 并归一化 cue 为秒', () => {
+      const f = write(
+        '.vtt',
+        'WEBVTT\n\nNOTE comment\n\n00:00:01.500 --> 00:00:03.250\nHello vtt\n'
+      );
       const sent = emit('loadSubtitle', { subtitlePath: f });
       expect(sent[0].data.success).toBe(true);
+      expect(sent[0].data.subtitles).toEqual([{ start: 1.5, end: 3.25, text: 'Hello vtt' }]);
+      fs.unlinkSync(f);
+    });
+
+    it('过滤非法 cue（end<=start、零时长、空文本）', () => {
+      const f = write(
+        '.srt',
+        '1\n00:00:05,000 --> 00:00:03,000\nReversed\n\n' +
+          '2\n00:00:00,000 --> 00:00:00,000\nZeroLength\n\n' +
+          '3\n00:00:01,000 --> 00:00:02,000\n\n' +
+          '4\n00:00:03,000 --> 00:00:04,000\nValid\n'
+      );
+      const sent = emit('loadSubtitle', { subtitlePath: f });
+      expect(sent[0].data.success).toBe(true);
+      expect(sent[0].data.subtitles).toEqual([{ start: 3, end: 4, text: 'Valid' }]);
+      fs.unlinkSync(f);
+    });
+
+    it('归一化后的字幕可直接驱动字幕浮层的二分匹配', () => {
+      const f = write(
+        '.srt',
+        '1\n00:00:01,500 --> 00:00:02,500\nFirst line\n\n' +
+          '2\n00:00:02,500 --> 00:00:03,500\nSecond line\n'
+      );
+      const sent = emit('loadSubtitle', { subtitlePath: f });
+      const subtitles = sent[0].data.subtitles as Array<{ start: number; end: number; text: string }>;
+      expect(findSubtitleAtTime(subtitles, 1.2)).toBeNull();
+      expect(findSubtitleAtTime(subtitles, 1.5)?.text).toBe('First line');
+      expect(findSubtitleAtTime(subtitles, 2.49)?.text).toBe('First line');
+      // end 为开区间：共享边界命中后一条
+      expect(findSubtitleAtTime(subtitles, 2.5)?.text).toBe('Second line');
+      expect(findSubtitleAtTime(subtitles, 3.5)).toBeNull();
       fs.unlinkSync(f);
     });
 

@@ -15,6 +15,11 @@ import type {
   SaveApiKeyPayload,
   ApiKeyResult,
   PerformAIRequestResult,
+  AbortAIStreamResult,
+  TranscribeVideoPayload,
+  TranscribeVideoResult,
+  AbortTranscribeResult,
+  AsrProgressPayload,
   ExportPdfPayload,
   ExportPdfResult,
   PrepareVideoResult,
@@ -53,6 +58,9 @@ export const IPC_CHANNELS = {
   invoke: {
     performAIRequest: 'performAIRequest',
     performAIStream: 'performAIStream',
+    abortAIStream: 'abortAIStream',
+    transcribeVideo: 'transcribeVideo',
+    abortTranscribe: 'abortTranscribe',
     extractFrame: 'extract-frame',
     selectSubtitle: 'selectSubtitle',
     selectVideo: 'selectVideo',
@@ -109,6 +117,7 @@ export const IPC_CHANNELS = {
     learningStats: 'learningStats',
     databaseStatus: 'databaseStatus',
     aiStream: 'ai-stream',
+    asrProgress: 'asr-progress',
     conversionProgress: 'conversion-progress',
     conversionComplete: 'conversion-complete'
   }
@@ -188,6 +197,7 @@ export interface IpcClient {
   onSubtitleLoaded: (listener: IpcListener) => () => void;
   onOpenApiKeySettings: (listener: IpcListener) => () => void;
   onAiStream: (listener: IpcListener) => () => void;
+  onAsrProgress: (listener: (payload: AsrProgressPayload) => void) => () => void;
   onConversionProgress: (listener: IpcListener) => () => void;
   onConversionComplete: (listener: IpcListener) => () => void;
   removeAllListeners: (channel: string) => void;
@@ -202,6 +212,9 @@ export interface IpcClient {
 
   performAIRequest: (requestData: unknown, apiUrl: string, apiKey: string) => Promise<PerformAIRequestResult>;
   performAIStream: (requestData: unknown, apiUrl: string, apiKey: string) => Promise<{ success?: boolean; requestId?: string; error?: string }>;
+  abortAIStream: (requestId: string) => Promise<AbortAIStreamResult>;
+  transcribeVideo: (payload: TranscribeVideoPayload) => Promise<TranscribeVideoResult>;
+  abortTranscribe: (requestId: string) => Promise<AbortTranscribeResult>;
 
   getApiKey: () => Promise<ApiKeyResult | null>;
   saveApiKey: (payload: SaveApiKeyPayload) => Promise<{ success?: boolean; error?: string }>;
@@ -250,6 +263,7 @@ export const ipcClient: IpcClient = {
   onSubtitleLoaded: (listener) => on(IPC_CHANNELS.receive.subtitleLoaded, listener),
   onOpenApiKeySettings: (listener) => on(IPC_CHANNELS.receive.openApiKeySettings, listener),
   onAiStream: (listener) => on(IPC_CHANNELS.receive.aiStream, listener),
+  onAsrProgress: (listener) => on(IPC_CHANNELS.receive.asrProgress, (payload) => listener(payload as AsrProgressPayload)),
   onConversionProgress: (listener) => on(IPC_CHANNELS.receive.conversionProgress, listener),
   onConversionComplete: (listener) => on(IPC_CHANNELS.receive.conversionComplete, listener),
   removeAllListeners: (channel) => removeAllListeners(channel),
@@ -275,6 +289,9 @@ export const ipcClient: IpcClient = {
     invoke(IPC_CHANNELS.invoke.performAIRequest, { requestData, apiUrl, apiKey }),
   performAIStream: (requestData, apiUrl, apiKey) =>
     invoke(IPC_CHANNELS.invoke.performAIStream, { requestData, apiUrl, apiKey }),
+  abortAIStream: (requestId) => invoke(IPC_CHANNELS.invoke.abortAIStream, { requestId }),
+  transcribeVideo: (payload) => invoke(IPC_CHANNELS.invoke.transcribeVideo, payload),
+  abortTranscribe: (requestId) => invoke(IPC_CHANNELS.invoke.abortTranscribe, { requestId }),
 
   getApiKey: () => {
     const api = getElectronAPI();

@@ -9,6 +9,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 const allowedInvokeChannels = [
   'performAIRequest',
   'performAIStream',
+  'abortAIStream',
+  'transcribeVideo',
+  'abortTranscribe',
   'extract-frame',
   'selectSubtitle',
   'selectVideo',
@@ -73,9 +76,26 @@ const allowedReceiveChannels = [
   'learningStats',
   'databaseStatus',
   'ai-stream',
+  'asr-progress',
   'conversion-progress',
   'conversion-complete'
 ];
+
+// 高频 IPC 通道（如 ai-stream 每 token 一条）不在生产/测试环境逐条打印日志，
+// 仅开发模式输出；错误通道始终保留日志。
+const isDevMode = process.env.NODE_ENV === 'development';
+const HIGH_FREQUENCY_CHANNELS = new Set([
+  'ai-stream',
+  'asr-progress',
+  'watchTime',
+  'watchTimeUpdated',
+  'conversion-progress',
+  'conversion-complete',
+  'getWatchTime',
+  'updateWatchTime'
+]);
+const ERROR_CHANNELS = new Set(['error', 'databaseInitError']);
+const shouldLogChannel = (channel) => isDevMode || !HIGH_FREQUENCY_CHANNELS.has(channel);
 
 // 请求频率限制
 const rateLimits = new Map();
@@ -111,7 +131,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           console.warn(`【Preload】通道被限流: ${channel}`);
           throw new Error(`Rate limit exceeded for channel: ${channel}`);
         }
-        console.log(`【Preload】调用 invoke 通道: ${channel}`, args);
+        if (shouldLogChannel(channel)) {
+          console.log(`【Preload】调用 invoke 通道: ${channel}`, args);
+        }
         const result = await ipcRenderer.invoke(channel, ...args);
         return result;
       } catch (error) {
@@ -149,7 +171,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
           console.warn(`【Preload】通道被限流: ${channel}`);
           throw new Error(`Rate limit exceeded for channel: ${channel}`);
         }
-        console.log(`【Preload】发送到 send 通道: ${channel}`, args);
+        if (shouldLogChannel(channel)) {
+          console.log(`【Preload】发送到 send 通道: ${channel}`, args);
+        }
         ipcRenderer.send(channel, ...args);
       } catch (error) {
         console.error(`【Preload】send 发送失败: ${channel}`, error);
@@ -164,7 +188,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     if (allowedReceiveChannels.includes(channel)) {
       // 使用唯一的包装函数来避免重复注册问题
       const wrappedListener = (event, ...args) => {
-        console.log(`【Preload】收到IPC消息: ${channel}`, args);
+        if (ERROR_CHANNELS.has(channel)) {
+          console.error(`【Preload】收到IPC错误消息: ${channel}`, args);
+        } else if (shouldLogChannel(channel)) {
+          console.log(`【Preload】收到IPC消息: ${channel}`, args);
+        }
         listener(...args);
       };
       
@@ -227,6 +255,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // AI 请求
   performAIRequest: (requestData, apiUrl, apiKey) => ipcRenderer.invoke('performAIRequest', { requestData, apiUrl, apiKey }),
   performAIStream: (requestData, apiUrl, apiKey) => ipcRenderer.invoke('performAIStream', { requestData, apiUrl, apiKey }),
+  abortAIStream: (requestId) => ipcRenderer.invoke('abortAIStream', { requestId }),
+  transcribeVideo: (payload) => ipcRenderer.invoke('transcribeVideo', payload),
+  abortTranscribe: (payload) => ipcRenderer.invoke('abortTranscribe', payload),
 
   // 获取本地视频 HTTP 服务端口
   getVideoServerPort: () => ipcRenderer.invoke('getVideoServerPort'),
