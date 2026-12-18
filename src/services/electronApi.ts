@@ -50,6 +50,7 @@ const fallbackElectronAPI: ElectronAPI = {
   }),
   getHighlightsDailyCount: async () => ({ error: 'Electron API不可用' }),
   getTodayHighlights: async () => ({ error: 'Electron API不可用' }),
+  getHighlightsByDate: async () => ({ error: 'Electron API不可用' }),
   generateTTS: async () => ({ success: false, error: 'Electron API不可用' }),
   readAudioFile: async () => ({ success: false, error: 'Electron API不可用' }),
   saveStory: async () => ({ error: 'Electron API不可用' }),

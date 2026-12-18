@@ -1754,6 +1754,30 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     }
   });
 
+  // Query learning records for an arbitrary local-calendar date.
+  ipcMain.handle('getHighlightsByDate', (event, { date } = {}) => {
+    const db = getDb();
+    if (!db) return { error: '数据库未初始化' };
+    if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return { error: '日期格式无效，应为 YYYY-MM-DD' };
+    }
+    const [year, month, day] = date.split('-').map(Number);
+    const parsed = new Date(year, month - 1, day);
+    if (parsed.getFullYear() !== year || parsed.getMonth() !== month - 1 || parsed.getDate() !== day) {
+      return { error: '日期无效' };
+    }
+    try {
+      return db.prepare(`
+        SELECT * FROM highlights
+        WHERE date(created_at, 'localtime') = ?
+        ORDER BY created_at DESC
+      `).all(date);
+    } catch (error) {
+      console.error('getHighlightsByDate error:', error);
+      return { error: error.message };
+    }
+  });
+
   // S6: 获取今日新增的 highlights（按 created_at 当天 localtime）
   ipcMain.handle('getTodayHighlights', () => {
     const db = getDb();

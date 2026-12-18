@@ -274,6 +274,7 @@ export interface ElectronAPI {
   getHighlightsStats: () => Promise<HighlightsStats>;
   getHighlightsDailyCount: (params: { days?: number }) => Promise<HighlightDailyCount[] | { error: string }>;
   getTodayHighlights: () => Promise<Highlight[] | { error: string }>;
+  getHighlightsByDate: (date: string) => Promise<Highlight[] | { error: string }>;
 
   // 故事 / TTS
   generateTTS: (payload: GenerateTTSPayload) => Promise<GenerateTTSResult>;

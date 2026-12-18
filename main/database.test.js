@@ -52,7 +52,7 @@ d('database initialization', () => {
     db.prepare("INSERT INTO highlights(id, video_path, original_text, explanation) VALUES('h1', '/video.mp4', 'hello', 'cached')").run();
     db.close();
 
-    db = new Database(dbPath);
+    db = new (require('better-sqlite3'))(dbPath);
     initializeDatabase(db);
     initializeDatabase(db);
 
@@ -73,7 +73,7 @@ d('database initialization', () => {
 
   it('additively migrates old story tables without dropping data', () => {
     db.close();
-    db = new Database(dbPath);
+    db = new (require('better-sqlite3'))(dbPath);
     db.exec("CREATE TABLE stories(id INTEGER PRIMARY KEY, body_en TEXT NOT NULL)");
     db.prepare("INSERT INTO stories(id, body_en) VALUES(1, 'old story')").run();
 

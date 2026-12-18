@@ -43,6 +43,7 @@ const allowedInvokeChannels = [
   'getHighlightsStats',
   'getHighlightsDailyCount',
   'getTodayHighlights',
+  'getHighlightsByDate',
   // 故事 / TTS
   'generateTTS',
   'readAudioFile',
@@ -307,6 +308,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getHighlightsStats: () => ipcRenderer.invoke('getHighlightsStats'),
   getHighlightsDailyCount: (params) => ipcRenderer.invoke('getHighlightsDailyCount', params),
   getTodayHighlights: () => ipcRenderer.invoke('getTodayHighlights'),
+  getHighlightsByDate: (date) => ipcRenderer.invoke('getHighlightsByDate', { date }),
 
   // ============== 故事 / TTS ==============
   generateTTS: (params) => ipcRenderer.invoke('generateTTS', params),
