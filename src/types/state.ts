@@ -6,7 +6,6 @@
 // ============ video ============
 export interface VideoState {
   videoPath: string | null;
-  currentTime: number;
   duration: number;
   isPlaying: boolean;
   subtitleText: string;
@@ -15,7 +14,6 @@ export interface VideoState {
 
 export type VideoAction =
   | { type: 'SET_VIDEO_PATH'; payload: string | null }
-  | { type: 'SET_CURRENT_TIME'; payload: number }
   | { type: 'SET_DURATION'; payload: number }
   | { type: 'SET_IS_PLAYING'; payload: boolean }
   | { type: 'SET_SUBTITLE_TEXT'; payload: string }

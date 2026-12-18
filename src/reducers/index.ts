@@ -14,8 +14,6 @@ export const videoReducer = (state: VideoState, action: VideoAction): VideoState
   switch (action.type) {
     case 'SET_VIDEO_PATH':
       return { ...state, videoPath: action.payload };
-    case 'SET_CURRENT_TIME':
-      return { ...state, currentTime: action.payload };
     case 'SET_DURATION':
       return { ...state, duration: action.payload };
     case 'SET_IS_PLAYING':

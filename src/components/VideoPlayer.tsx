@@ -21,6 +21,23 @@ export interface VideoPlayerProps {
   onConversionStateChange?: (converting: boolean) => void;
 }
 
+/** 清空 TextTrack 已添加的 cues（先快照再删除，避免边遍历活列表边删除） */
+const clearTrackCues = (track: TextTrack): void => {
+  try {
+    track.mode = 'disabled';
+    const existing = track.cues ? Array.from(track.cues) : [];
+    for (const cue of existing) {
+      try {
+        track.removeCue(cue);
+      } catch (e) {
+        console.warn('移除cue失败:', e);
+      }
+    }
+  } catch (e) {
+    console.warn('清空字幕轨道时出错:', e);
+  }
+};
+
 /**
  * 视频播放器组件
  * 负责视频的播放和控制
@@ -124,102 +141,109 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
 
       console.log('【VideoPlayer】subtitles effect, count=', subtitles?.length);
 
-      try {
+      const detachCueHandler = (): void => {
         if (subtitleTrackRef.current && subtitleCueHandlerRef.current) {
-          subtitleTrackRef.current.removeEventListener('cuechange', subtitleCueHandlerRef.current);
+          try {
+            subtitleTrackRef.current.removeEventListener('cuechange', subtitleCueHandlerRef.current);
+          } catch (e) {
+            console.warn('移除cuechange监听失败:', e);
+          }
         }
-        subtitleTrackRef.current = null;
         subtitleCueHandlerRef.current = null;
+      };
+      const cleanup = (): void => {
+        detachCueHandler();
+        subtitleTrackRef.current = null;
+      };
+
+      try {
+        detachCueHandler();
+        subtitleTrackRef.current = null;
 
         const p = player as unknown as {
           textTracks?: () => TextTrackList;
           addTextTrack?: (kind: string, label: string, lang: string) => TextTrack;
         };
         const tracks = p.textTracks?.();
+
+        // video.js 8 的 Player 没有 removeTextTrack，只能复用同一个外挂字幕轨道，
+        // 否则每次切换字幕都会在 TextTrackList 里累积新轨道。
+        let reusableTrack: TextTrack | null = null;
         if (tracks) {
+          // 不要在遍历 TextTrackList 时删除轨道；只记录复用项并清空其它重复项
+          const existingTracks: TextTrack[] = [];
           for (let i = 0; i < tracks.length; i++) {
             const t = tracks[i];
-            if (t && t.label === '外挂字幕') {
-              try {
-                t.mode = 'disabled';
-                if (t.cues) {
-                  const cues = Array.from(t.cues);
-                  cues.forEach(cue => {
-                    try {
-                      t.removeCue(cue);
-                    } catch (e) {
-                      console.warn('移除cue失败:', e);
-                    }
-                  });
-                }
-              } catch (e) {
-                console.warn('处理字幕轨道时出错:', e);
-              }
+            if (t && t.label === '外挂字幕') existingTracks.push(t);
+          }
+          for (const t of existingTracks) {
+            if (!reusableTrack) {
+              reusableTrack = t;
+            } else {
+              // 历史遗留的重复轨道无法通过公开 API 删除，禁用并清空避免叠加显示
+              clearTrackCues(t);
             }
           }
         }
 
-        if (subtitles && subtitles.length > 0 && p.addTextTrack) {
-          console.log('【VideoPlayer】添加外挂字幕, 共', subtitles.length, '条');
+        if (!subtitles || subtitles.length === 0) {
+          if (reusableTrack) clearTrackCues(reusableTrack);
+          return cleanup;
+        }
+
+        if (!reusableTrack) {
+          if (!p.addTextTrack) return cleanup;
+          reusableTrack = p.addTextTrack('subtitles', '外挂字幕', 'zh') ?? null;
+          if (!reusableTrack) return cleanup;
+        }
+
+        const extTrack: TextTrack = reusableTrack;
+        clearTrackCues(extTrack);
+        extTrack.mode = 'showing';
+
+        console.log('【VideoPlayer】添加外挂字幕, 共', subtitles.length, '条');
+        subtitles.forEach((cueObj, idx) => {
           try {
-            const extTrack = p.addTextTrack('subtitles', '外挂字幕', 'zh');
-            if (extTrack) {
-              extTrack.mode = 'showing';
+            const { start, end, text } = cueObj;
+            if (
+              typeof start !== 'number' ||
+              typeof end !== 'number' ||
+              !isFinite(start) ||
+              !isFinite(end) ||
+              end <= start ||
+              typeof text !== 'string'
+            ) {
+              console.warn(`跳过第${idx}条无效字幕:`, cueObj);
+              return;
+            }
 
-              subtitles.forEach((cueObj, idx) => {
-                try {
-                  const raw = cueObj as SubtitleCue & { data?: { start?: number; end?: number; text?: string } };
-                  const startMs = raw.start ?? raw.data?.start;
-                  const endMs = raw.end ?? raw.data?.end;
-                  const text = raw.text ?? raw.data?.text;
+            const VTTCueCtor = (window as unknown as { VTTCue: typeof VTTCue }).VTTCue;
+            const cue = new VTTCueCtor(start, end, text);
+            extTrack.addCue(cue);
+          } catch (e) {
+            console.error(`添加第${idx}条字幕失败:`, e);
+          }
+        });
 
-                  if (
-                    typeof startMs !== 'number' ||
-                    typeof endMs !== 'number' ||
-                    !isFinite(startMs) ||
-                    !isFinite(endMs) ||
-                    typeof text !== 'string'
-                  ) {
-                    console.warn(`跳过第${idx}条无效字幕:`, cueObj);
-                    return;
-                  }
-
-                  const start = startMs / 1000;
-                  const end = endMs / 1000;
-                  console.log(`添加第${idx}条:{${start}-${end}} ${text}`);
-
-                  const VTTCueCtor = (window as unknown as { VTTCue: typeof VTTCue }).VTTCue;
-                  const cue = new VTTCueCtor(start, end, text);
-                  extTrack.addCue(cue);
-                } catch (e) {
-                  console.error(`添加第${idx}条字幕失败:`, e);
-                }
-              });
-
-              const handleCueChange = (): void => {
-                try {
-                  const active = extTrack.activeCues;
-                  console.log('Cuechange active:', active?.length);
-                  if (active?.length && onSubtitleSelectRef.current) {
-                    const cue = active[0] as VTTCue;
-                    onSubtitleSelectRef.current(cue.text, cue.startTime);
-                  }
-                } catch (e) {
-                  console.warn('处理cuechange事件时出错:', e);
-                }
-              };
-              extTrack.addEventListener('cuechange', handleCueChange);
-              subtitleTrackRef.current = extTrack;
-              subtitleCueHandlerRef.current = handleCueChange;
+        const handleCueChange = (): void => {
+          try {
+            const active = extTrack.activeCues;
+            if (active?.length && onSubtitleSelectRef.current) {
+              const cue = active[0] as VTTCue;
+              onSubtitleSelectRef.current(cue.text, cue.startTime);
             }
           } catch (e) {
-            console.error('创建字幕轨道失败:', e);
+            console.warn('处理cuechange事件时出错:', e);
           }
-        }
+        };
+        extTrack.addEventListener('cuechange', handleCueChange);
+        subtitleTrackRef.current = extTrack;
+        subtitleCueHandlerRef.current = handleCueChange;
       } catch (e) {
         console.error('字幕处理过程中出错:', e);
       }
-    }, [subtitles]);
+      return cleanup;
+    }, [subtitles, playerRef, playerInitializedRef]);
 
     return (
       <div
