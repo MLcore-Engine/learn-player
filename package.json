@@ -26,6 +26,7 @@
     "analyze": "source-map-explorer 'build/static/js/*.js'",
     "build:analyze": "GENERATE_SOURCEMAP=true npm run build && npm run analyze",
     "test": "react-app-rewired test",
+    "typecheck": "tsc --noEmit",
     "prune-deps": "npm prune --production"
   },
   "author": "adam gao",
