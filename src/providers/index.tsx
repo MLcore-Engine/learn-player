@@ -6,6 +6,8 @@ import {
   ApiKeyProvider,
   ErrorProvider
 } from '../contexts/AppContext';
+import { SubtitleProvider } from '../contexts/SubtitleContext';
+import { ListeningProvider } from '../contexts/ListeningContext';
 
 interface ProviderProps {
   children: ReactNode;
@@ -13,7 +15,11 @@ interface ProviderProps {
 
 export const VideoProviders: React.FC<ProviderProps> = ({ children }) => (
   <VideoProvider>
-    <TimeStatsProvider>{children}</TimeStatsProvider>
+    <SubtitleProvider>
+      <ListeningProvider>
+        <TimeStatsProvider>{children}</TimeStatsProvider>
+      </ListeningProvider>
+    </SubtitleProvider>
   </VideoProvider>
 );
 

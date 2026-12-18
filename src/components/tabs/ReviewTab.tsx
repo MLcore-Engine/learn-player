@@ -4,7 +4,7 @@ import { ArrowBack, Refresh } from '@mui/icons-material';
 import HighlightCard from '../HighlightCard';
 import { getDueHighlights, submitReview } from '../../services/highlightService';
 import { ipcClient } from '../../services/ipcClient';
-import { useVideo } from '../../contexts/AppContext';
+import { useListening } from '../../contexts/ListeningContext';
 import type { Highlight, HighlightsStats, ReviewQuality } from '../../types/highlight';
 
 type Phase = 'loading' | 'reviewing' | 'empty' | 'done' | 'error';
@@ -17,7 +17,7 @@ export interface ReviewTabProps {
  * 复习 Tab —— 打开即加载到期卡片 + 统计
  */
 const ReviewTab: React.FC<ReviewTabProps> = ({ onBackToSubtitle }) => {
-  const { jumpToTime } = useVideo();
+  const { playSegment } = useListening();
   const [phase, setPhase] = useState<Phase>('loading');
   const [cards, setCards] = useState<Highlight[]>([]);
   const [index, setIndex] = useState<number>(0);
@@ -84,10 +84,10 @@ const ReviewTab: React.FC<ReviewTabProps> = ({ onBackToSubtitle }) => {
   );
 
   const handlePlaySegment = useCallback(
-    (start: number): void => {
-      if (typeof jumpToTime === 'function') jumpToTime(start);
+    (start: number, end: number): void => {
+      playSegment(start, end, { loop: true });
     },
-    [jumpToTime]
+    [playSegment]
   );
 
   const renderStats = (): React.ReactNode => {
