@@ -39,6 +39,8 @@ export interface StudyPlanRow {
   days: number;
   status: PlanStatus;
   progress: number;
+  /** 实际打卡的本地日期（YYYY-MM-DD）；旧后端缺省时由 UI 回退 progress。 */
+  completedDates?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -61,6 +63,8 @@ export interface GenerateStudyPlanResult {
   source: PlanSource;
   /** 当请求了 AI 但回退到模板时的原因 */
   fallbackReason?: string;
+  /** 新计划保存后的 ID，用于避免把打卡写到另一份计划。 */
+  planId?: number;
 }
 
 export interface SaveStudyPlanPayload {
@@ -68,4 +72,28 @@ export interface SaveStudyPlanPayload {
   structuredPlan: StructuredPlan;
   days: number;
   createdAt: string;
+  /** 生成开始时的当前计划 ID；null 表示当时没有计划。用于原子保存 guard。 */
+  basePlanId?: number | null;
+}
+
+export interface SaveStudyPlanResult {
+  success?: boolean;
+  planId?: number;
+  error?: string;
+}
+
+export interface UpdatePlanProgressPayload {
+  /** 新客户端传本地日期 YYYY-MM-DD；旧客户端可继续只传 progress。 */
+  date?: string;
+  /** 防止页面卸载前保存的打卡写到新计划。 */
+  planId?: number;
+  /** 兼容旧版累计进度接口。 */
+  progress?: number;
+}
+
+export interface UpdatePlanProgressResult {
+  success?: boolean;
+  error?: string;
+  progress?: number;
+  completedDates?: string[];
 }

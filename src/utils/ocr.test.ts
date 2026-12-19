@@ -4,7 +4,7 @@ import { ipcClient } from '../services/ipcClient';
 jest.mock('../services/ipcClient', () => ({
   ipcClient: {
     isAvailable: jest.fn(() => true),
-    getApiKey: jest.fn(async () => ({ apiKey: 'test', modelUrl: 'https://api.stepfun.com/v1/chat/completions' })),
+    getApiKey: jest.fn(async () => ({ success: true, hasApiKey: true, modelUrl: 'https://api.stepfun.com/v1/chat/completions' })),
     performAIRequest: jest.fn(async () => ({ success: true, data: { choices: [{ message: { content: 'Hello world' } }] } }))
   }
 }));
@@ -26,7 +26,8 @@ describe('OCR frame recognition', () => {
     drawImage = jest.fn();
     (ipcClient.isAvailable as jest.Mock).mockReturnValue(true);
     (ipcClient.getApiKey as jest.Mock).mockResolvedValue({
-      apiKey: 'test',
+      success: true,
+      hasApiKey: true,
       modelUrl: 'https://api.stepfun.com/v1/chat/completions'
     });
     (ipcClient.performAIRequest as jest.Mock).mockClear();

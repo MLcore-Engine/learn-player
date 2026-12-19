@@ -1,6 +1,8 @@
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const { resolveMediaToken, openMediaFile, resetMediaAccess } = require('./mediaAccess');
+const { getAllowedAppOrigins } = require('./ipcSecurity');
 
 const VIDEO_SERVER_PORT = 6459;
 let videoServer = null;
@@ -19,18 +21,6 @@ const MIME_BY_EXT = {
 
 function mimeFor(filePath) {
   return MIME_BY_EXT[path.extname(filePath).toLowerCase()] || 'video/mp4';
-}
-
-/**
- * Always stat the file on demand. A previous 1s metadata cache could return a
- * stale size after the file was replaced or deleted (wrong Content-Length / 200
- * instead of 404). One async stat per request is cheap compared to streaming
- * and benefits from the OS page cache.
- */
-async function statVideo(filePath) {
-  const stat = await fs.promises.stat(filePath);
-  if (!stat.isFile()) return null;
-  return { size: stat.size, mtimeMs: stat.mtimeMs };
 }
 
 /**
@@ -83,9 +73,21 @@ function isResponseClosed(res) {
   return res.destroyed || res.writableEnded;
 }
 
-function pipeFile(res, filePath, start, end) {
-  if (isResponseClosed(res)) return;
-  const stream = fs.createReadStream(filePath, { start, end });
+function pipeFile(res, filePath, handle, start, end) {
+  if (isResponseClosed(res)) {
+    void handle.close().catch(() => {});
+    return;
+  }
+  // Keep the FileHandle alive until the stream closes. Passing its raw fd to
+  // an auto-closing stream while dropping the handle causes a later GC double
+  // close (EBADF).
+  const stream = fs.createReadStream(filePath, { fd: handle.fd, start, end, autoClose: false });
+  let closed = false;
+  const closeHandle = () => {
+    if (closed) return;
+    closed = true;
+    void handle.close().catch(() => {});
+  };
   const cleanup = () => {
     res.removeListener('close', onClose);
     res.removeListener('error', onError);
@@ -98,27 +100,42 @@ function pipeFile(res, filePath, start, end) {
   };
   stream.on('error', () => {
     cleanup();
+    closeHandle();
     if (!res.destroyed) res.destroy();
   });
-  stream.on('close', cleanup);
+  stream.on('close', () => {
+    cleanup();
+    closeHandle();
+  });
   res.on('close', onClose);
   res.on('error', onError);
   stream.pipe(res);
 }
 
-/** Async request handler: no filesystem calls block Electron's main thread. */
-async function handleRequest(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+const ALLOWED_ORIGINS = getAllowedAppOrigins();
+
+function applyRequestSecurityHeaders(req, res) {
   res.setHeader('Access-Control-Allow-Methods', 'GET,HEAD,OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Range');
-  res.setHeader('Cache-Control', 'private, max-age=0');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
 
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204);
-    return res.end();
+  const origin = req.headers.origin;
+  if (origin) {
+    if (!ALLOWED_ORIGINS.has(origin)) return false;
+    // A random token remains required even for the opaque file:// origin.
+    if (req.headers['sec-fetch-site'] === 'cross-site' && origin !== 'null') return false;
+    res.setHeader('Access-Control-Allow-Origin', origin);
   }
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { Allow: 'GET,HEAD,OPTIONS' });
+  return true;
+}
+
+/** Async request handler: no filesystem calls block Electron's main thread. */
+async function handleRequest(req, res) {
+  if (!applyRequestSecurityHeaders(req, res)) {
+    res.writeHead(403);
     return res.end();
   }
 
@@ -134,40 +151,50 @@ async function handleRequest(req, res) {
     return res.end();
   }
 
-  // URLSearchParams decodes the query exactly once. Do not decodeURIComponent
-  // again, otherwise a path containing '%' becomes a 400.
-  const requestedPath = requestUrl.searchParams.get('path');
-  if (!requestedPath) {
+  const tokens = requestUrl.searchParams.getAll('token');
+  const grant = tokens.length === 1 ? resolveMediaToken(tokens[0]) : null;
+  if (!grant) {
+    res.writeHead(403);
+    return res.end();
+  }
+  // Paths are deliberately not accepted from HTTP clients. The token is the
+  // only binding between a request and a main-process-authorized file.
+  if (requestUrl.searchParams.has('path')) {
     res.writeHead(400);
     return res.end();
   }
-  const filePath = path.isAbsolute(requestedPath) ? requestedPath : path.resolve(requestedPath);
 
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    return res.end();
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET,HEAD,OPTIONS' });
+    return res.end();
+  }
+
+  let opened = null;
   try {
-    const stat = await statVideo(filePath);
+    opened = await openMediaFile(grant.path);
     if (isResponseClosed(res)) return;
-    if (!stat) {
-      res.writeHead(404);
-      return res.end();
-    }
-
-    const contentType = mimeFor(filePath);
-    const range = req.method === 'GET' ? parseRange(req.headers.range, stat.size) : null;
+    const size = opened.size;
+    const contentType = mimeFor(opened.path);
+    const range = req.method === 'GET' ? parseRange(req.headers.range, size) : null;
     if (range?.unsatisfiable) {
-      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
       return res.end();
     }
 
     if (req.method === 'HEAD') {
       res.writeHead(200, {
         'Accept-Ranges': 'bytes',
-        'Content-Length': stat.size,
+        'Content-Length': size,
         'Content-Type': contentType
       });
       return res.end();
     }
 
-    if (stat.size === 0) {
+    if (size === 0) {
       res.writeHead(200, {
         'Content-Length': 0,
         'Content-Type': contentType,
@@ -178,21 +205,25 @@ async function handleRequest(req, res) {
 
     if (!range) {
       res.writeHead(200, {
-        'Content-Length': stat.size,
+        'Content-Length': size,
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes'
       });
-      return pipeFile(res, filePath, 0, stat.size - 1);
+      const handle = opened.handle;
+      opened = null;
+      return pipeFile(res, grant.path, handle, 0, size - 1);
     }
 
     const length = range.end - range.start + 1;
     res.writeHead(206, {
-      'Content-Range': `bytes ${range.start}-${range.end}/${stat.size}`,
+      'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
       'Accept-Ranges': 'bytes',
       'Content-Length': length,
       'Content-Type': contentType
     });
-    return pipeFile(res, filePath, range.start, range.end);
+    const handle = opened.handle;
+    opened = null;
+    return pipeFile(res, grant.path, handle, range.start, range.end);
   } catch (_) {
     if (res.headersSent) {
       if (!res.destroyed) res.destroy();
@@ -202,6 +233,8 @@ async function handleRequest(req, res) {
       res.writeHead(404);
       res.end();
     }
+  } finally {
+    if (opened) await opened.handle.close().catch(() => {});
   }
 }
 
@@ -272,6 +305,7 @@ function startVideoServer() {
 
 function resetServer() {
   lifecycleId += 1;
+  resetMediaAccess();
   const resolvePending = pendingStartupResolve;
   startingPromise = null;
   pendingStartupResolve = null;

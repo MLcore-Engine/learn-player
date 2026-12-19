@@ -13,7 +13,7 @@ jest.mock('../../services/ipcClient', () => ({
   ipcClient: {
     isAvailable: () => true,
     getHighlightsStats: () => mockGetStats(),
-    getHighlightsDailyCount: (opts: { days?: number }) => mockGetDaily(opts)
+    getDailyLearningStats: (opts: { days?: number }) => mockGetDaily(opts)
   }
 }));
 
@@ -26,6 +26,8 @@ import StatsTab from './StatsTab';
 
 const STATS = {
   totalHighlights: 10,
+  dueHighlights: 4,
+  learningHighlights: 4,
   pendingHighlights: 4,
   reviewedHighlights: 3,
   archivedHighlights: 1,
@@ -39,9 +41,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockGetStats.mockResolvedValue(STATS);
   mockGetDaily.mockResolvedValue([
-    { date: '2026-05-07', count: 1 },
-    { date: '2026-05-08', count: 3 },
-    { date: '2026-05-09', count: 2 }
+    { date: '2026-05-07', count: 1, reviewed: 2, seconds: 60, clips: 0 },
+    { date: '2026-05-08', count: 3, reviewed: 0, seconds: 240, clips: 1 },
+    { date: '2026-05-09', count: 2, reviewed: 4, seconds: 300, clips: 2 }
   ]);
 });
 
@@ -49,7 +51,7 @@ describe('StatsTab', () => {
   it('渲染统计卡片与掌握度分布', async () => {
     render(<StatsTab />);
 
-    expect(await screen.findByText('总词数')).toBeInTheDocument();
+    expect(await screen.findByText('学习记录')).toBeInTheDocument();
     expect(screen.getByText('待复习')).toBeInTheDocument();
     expect(screen.getByText('已掌握')).toBeInTheDocument();
     expect(screen.getByText('连续天数')).toBeInTheDocument();
@@ -74,7 +76,7 @@ describe('StatsTab', () => {
 
   it('展示学习时长（含小时换算）', async () => {
     render(<StatsTab />);
-    expect(await screen.findByText('学习时长')).toBeInTheDocument();
+    expect((await screen.findAllByText('学习时长')).length).toBeGreaterThan(0);
     expect(screen.getByText('1h 5m')).toBeInTheDocument(); // totalTime 3900s
     expect(screen.getByText('10m')).toBeInTheDocument(); // sessionTime 600s
   });

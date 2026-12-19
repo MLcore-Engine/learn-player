@@ -97,7 +97,7 @@ export class OcrApiService {
 
       let data: VisionResponse | undefined;
       if (ipcClient.isAvailable()) {
-        const result = await ipcClient.performAIRequest(requestData, apiUrl, apiKey);
+        const result = await ipcClient.performAIRequest(requestData, apiUrl);
         if (!result.success) {
           throw new Error(result.error || '主进程 OCR 请求失败');
         }

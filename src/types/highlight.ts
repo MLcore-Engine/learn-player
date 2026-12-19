@@ -9,6 +9,8 @@ export type Language = 'zh' | 'en';
 
 export interface Highlight {
   id: string;
+  /** 到期队列返回是否有独立收藏的原声音频。 */
+  has_sentence_audio?: 0 | 1 | boolean;
   video_path: string;
   video_title: string | null;
   start_time: number | null;
@@ -94,6 +96,9 @@ export interface SubmitReviewResult {
 /** 对应 getHighlightsStats handler 返回形态 */
 export interface HighlightsStats {
   totalHighlights: number;
+  dueHighlights?: number;
+  learningHighlights?: number;
+  /** 旧客户端兼容字段，等价于 dueHighlights。 */
   pendingHighlights: number;
   reviewedHighlights: number;
   archivedHighlights: number;
@@ -108,4 +113,18 @@ export interface HighlightsStats {
 export interface HighlightDailyCount {
   date: string;  // YYYY-MM-DD
   count: number;
+}
+
+/** 对应 getDailyLearningStats handler 返回形态 */
+export interface DailyLearningStat {
+  date: string;  // YYYY-MM-DD（本地日期）
+  count: number;
+  reviewed: number;
+  seconds: number;
+  clips: number;
+}
+
+export interface DailyLearningStatsOptions {
+  days?: number;
+  endDate?: string;
 }

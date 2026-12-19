@@ -15,7 +15,9 @@ import type {
   PlanSource,
   StructuredPlan,
   StudyPlanRow,
-  SaveStudyPlanPayload
+  SaveStudyPlanPayload,
+  UpdatePlanProgressPayload,
+  UpdatePlanProgressResult
 } from '../types/plan';
 import type { Highlight, HighlightsStats } from '../types/highlight';
 import { DEFAULT_CHAT_MODEL } from '../types/story';
@@ -44,6 +46,21 @@ const FOCUS_LABEL: Record<string, string> = {
 const DEFAULT_MODEL = DEFAULT_CHAT_MODEL;
 
 class StudyPlanService {
+  /** 服务层代次跨组件挂载保留：新请求或页面卸载都会否决旧请求的后台保存。 */
+  private generation = 0;
+
+  cancelStudyPlanGeneration(): void {
+    this.generation += 1;
+  }
+
+  private assertGeneration(generation: number): void {
+    if (generation !== this.generation) {
+      const error = new Error('学习计划生成已取消');
+      error.name = 'AbortError';
+      throw error;
+    }
+  }
+
   /** 收集生成计划所需的学习上下文 */
   private async collectContext(): Promise<{
     stats: Partial<HighlightsStats>;
@@ -51,7 +68,6 @@ class StudyPlanService {
     recentWords: string[];
   }> {
     const stats: Partial<HighlightsStats> = {};
-    let dueCount = 0;
     let recentWords: string[] = [];
 
     try {
@@ -61,12 +77,7 @@ class StudyPlanService {
       /* ignore */
     }
 
-    try {
-      const due = await ipcClient.getDueHighlights({ limit: 100 });
-      if (Array.isArray(due)) dueCount = due.length;
-    } catch {
-      /* ignore */
-    }
+    const dueCount = stats.dueHighlights ?? 0;
 
     try {
       const today = await ipcClient.getTodayHighlights();
@@ -96,23 +107,30 @@ class StudyPlanService {
     const mastered = stats.masteredHighlights ?? 0;
     const todayReviewed = stats.todayReviewed ?? 0;
     const streak = stats.streakDays ?? 0;
-    const pending = stats.pendingHighlights ?? Math.max(total - reviewed, 0);
+    const learning = stats.learningHighlights ?? Math.max(total - reviewed - mastered - (stats.archivedHighlights ?? 0), 0);
+    const activities: Record<string, { goal: string; daily: string }> = {
+      comprehensive: { goal: '复习到期卡片并积累新词句', daily: '完成到期复习 · 精听一个难句 · 新增 5–10 条学习记录' },
+      vocabulary: { goal: '积累常用词汇与语境用法', daily: '复习到期卡片 · 摘取 5 个新词 · 用新词造句' },
+      listening: { goal: '提升脱离字幕听懂原声的能力', daily: '复习到期卡片 · 精听 3 个难句 · 脱离字幕复述' },
+      review: { goal: '巩固现有学习记录并减少到期积压', daily: '优先完成到期复习 · 重听不熟悉的原声 · 核对错词' }
+    };
+    const activity = activities[focus] ?? activities.comprehensive;
 
     const lines = [
       `**学习周期**: ${days} 天`,
       `**学习重点**: ${FOCUS_LABEL[focus] ?? focus}`,
-      `**总词数**: ${total}`,
+      `**学习记录数**: ${total}`,
       `**已复习**: ${reviewed}`,
       `**已掌握**: ${mastered}`,
-      `**待复习**: ${pending}`,
-      `**今日到期**: ${dueCount}`,
+      `**学习中**: ${learning}`,
+      `**生成时到期**: ${dueCount}`,
       `**今日已复习**: ${todayReviewed}`,
       `**连续天数**: ${streak}`,
       '',
       '**建议行动**',
       `- 每天先完成「复习」Tab 中到期的单词（当前约 ${dueCount} 个）`,
-      '- 保持每天至少新增 5-10 个生词',
-      '- 一周内完成连续复习以提升记忆曲线'
+      `- ${activity.daily}`,
+      '- 保持连续复习以提升记忆曲线'
     ];
 
     const structuredPlan: StructuredPlan = {
@@ -122,8 +140,8 @@ class StudyPlanService {
       source: 'template',
       dueCount,
       recentWords,
-      weeklyGoal: `在 ${days} 天内完成当前到期单词的复习，并保持每日新增 5-10 个生词`,
-      dailyFocus: Array.from({ length: days }, () => '完成到期复习 + 新增 5-10 个生词'),
+      weeklyGoal: `在 ${days} 天内${activity.goal}`,
+      dailyFocus: Array.from({ length: days }, () => activity.daily),
       recommendations: [
         '优先复习「快要忘记」的单词，而不是新词',
         '把反复查询的单词加入重点关注',
@@ -241,10 +259,10 @@ class StudyPlanService {
     ].join('\n');
 
     const statsLine = [
-      `总生词数: ${stats.totalHighlights ?? 0}`,
+      `学习记录数: ${stats.totalHighlights ?? 0}`,
       `已复习: ${stats.reviewedHighlights ?? 0}`,
       `已掌握: ${stats.masteredHighlights ?? 0}`,
-      `待复习: ${stats.pendingHighlights ?? 0}`,
+      `学习中: ${stats.learningHighlights ?? 0}`,
       `当前到期待复习: ${dueCount}`,
       `今日已复习: ${stats.todayReviewed ?? 0}`,
       `连续学习天数: ${stats.streakDays ?? 0}`,
@@ -279,7 +297,7 @@ class StudyPlanService {
       throw new Error('Electron API 不可用');
     }
 
-    const { apiKey, apiUrl } = await resolveAiConfig({ requireApiKey: true });
+    const { apiUrl } = await resolveAiConfig({ requireApiKey: true });
     const model = modelOverride || DEFAULT_MODEL;
     const { system, user } = this.buildAiPrompt(days, focus, stats, dueCount, recentWords);
 
@@ -300,7 +318,7 @@ class StudyPlanService {
       apiUrl
     );
 
-    const result = await ipcClient.performAIRequest(requestData, apiUrl, apiKey);
+    const result = await ipcClient.performAIRequest(requestData, apiUrl);
     if (!result.success) {
       throw new Error(result.error || '主进程 AI 请求失败');
     }
@@ -376,11 +394,17 @@ class StudyPlanService {
    * 默认行为：请求 AI，失败时自动回退到本地模板（结果中通过 source / fallbackReason 体现）。
    */
   async generateStudyPlan(options: GenerateStudyPlanOptions = {}): Promise<GenerateStudyPlanResult> {
+    const generation = ++this.generation;
     const days = Math.min(Math.max(options.days ?? 7, 1), 90);
     const focus = options.focus ?? 'comprehensive';
-    const createdAt = new Date().toISOString();
+
+    // 保存 guard 的基线必须在本次生成开始前取得；旧请求不能拿旧基线覆盖新计划。
+    const current = await this.getCurrentStudyPlan();
+    this.assertGeneration(generation);
+    const basePlanId = current?.id ?? null;
 
     const { stats, dueCount, recentWords } = await this.collectContext();
+    this.assertGeneration(generation);
 
     let planText: string;
     let structuredPlan: StructuredPlan;
@@ -398,6 +422,8 @@ class StudyPlanService {
         structuredPlan = ai.structuredPlan;
         source = 'ai';
       } catch (e) {
+        // 已取消/被新代次取代时不要回退模板，更不能继续落库。
+        this.assertGeneration(generation);
         const tpl = this.buildTemplatePlan(days, focus, stats, dueCount, recentWords);
         planText = tpl.planText;
         structuredPlan = tpl.structuredPlan;
@@ -407,27 +433,29 @@ class StudyPlanService {
       }
     }
 
-    try {
-      const payload: SaveStudyPlanPayload = { planData: planText, structuredPlan, days, createdAt };
-      await ipcClient.saveStudyPlan(payload);
-    } catch (e) {
-      console.error('saveStudyPlan 失败:', e);
-    }
+    this.assertGeneration(generation);
+    const createdAt = new Date().toISOString();
+    const payload: SaveStudyPlanPayload = { planData: planText, structuredPlan, days, createdAt, basePlanId };
+    const saved = await ipcClient.saveStudyPlan(payload);
+    this.assertGeneration(generation);
+    if (!saved?.success) throw new Error(saved?.error || '学习计划保存失败');
 
-    return { planText, plan: structuredPlan, days, createdAt, source, fallbackReason };
+    return { planText, plan: structuredPlan, days, createdAt, source, fallbackReason, planId: saved.planId };
   }
 
   async getCurrentStudyPlan(): Promise<StudyPlanRow | null> {
     if (!ipcClient.isAvailable()) throw new Error('Electron API 不可用');
     try {
-      return await ipcClient.getCurrentStudyPlan();
+      const result = await ipcClient.getCurrentStudyPlan();
+      if (result && 'error' in result && result.error) throw new Error(String(result.error));
+      return result;
     } catch (error) {
       console.error('getCurrentStudyPlan 失败:', error);
       throw error;
     }
   }
 
-  async updatePlanProgress(progress: { progress: number }): Promise<{ success?: boolean; error?: string }> {
+  async updatePlanProgress(progress: UpdatePlanProgressPayload): Promise<UpdatePlanProgressResult> {
     if (!ipcClient.isAvailable()) throw new Error('Electron API 不可用');
     try {
       return await ipcClient.updatePlanProgress(progress);

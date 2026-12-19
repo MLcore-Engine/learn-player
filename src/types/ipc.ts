@@ -9,6 +9,8 @@ import type {
   Highlight,
   HighlightsStats,
   HighlightDailyCount,
+  DailyLearningStat,
+  DailyLearningStatsOptions,
   GetHighlightsOptions,
   GetDueHighlightsOptions,
   SubmitReviewOptions,
@@ -17,8 +19,12 @@ import type {
 } from './highlight';
 import type {
   StudyPlanRow,
-  SaveStudyPlanPayload
+  SaveStudyPlanPayload,
+  SaveStudyPlanResult,
+  UpdatePlanProgressPayload,
+  UpdatePlanProgressResult
 } from './plan';
+import type { ExtractSentenceAudioInput, ExtractSentenceAudioResult, SentenceClip, SentenceAudioResult, SaveSentenceResult, SavedSentencesResult } from './sentence';
 import type {
   StoryRow,
   GenerateTTSPayload,
@@ -81,17 +87,39 @@ export interface WatchTimeUpdate {
   currentPosition: number;
 }
 
+export interface PlaybackEvent {
+  id: string;
+  mediaType: 'video' | 'sentence' | 'review' | 'story';
+  videoId?: string;
+  startedAt: number;
+  endedAt: number;
+  currentPosition?: number;
+}
+
+export type PlaybackResult = ({ success: true } & WatchTime) | { success: false; error: string };
+
+export interface RecentVideo {
+  path: string;
+  lastPosition: number;
+  lastWatched: string;
+  exists: boolean;
+}
+
+export type RelocateVideoResult = { success: true; lastPosition: number } | { success: false; error: string };
+
 export interface SaveApiKeyPayload {
   apiKey: string;
   modelUrl: string;
 }
 
-/** getApiKey handler 返回形态（见 main/ipc/index.js getApiKey） */
+/** getApiKey handler 只返回配置状态，绝不返回明文凭证。 */
 export interface ApiKeyResult {
   success: boolean;
-  apiKey?: string;
+  hasApiKey?: boolean;
   modelUrl?: string;
   source?: { apiKey: string; modelUrl: string };
+  credentialStorage?: 'safeStorage' | 'legacy' | 'env' | 'none';
+  warning?: string | null;
   error?: string;
 }
 
@@ -115,6 +143,8 @@ export interface TranscribeVideoPayload {
   startTime?: number;
   /** 转写秒数；省略时从 startTime 到视频结尾 */
   duration?: number;
+  /** 单句识别只消费本次返回的 cues，避免覆盖播放器的字幕。 */
+  publishSubtitles?: boolean;
 }
 
 /** 与 loadSubtitle 归一化后的字幕结构一致，时间单位为秒。 */
@@ -183,16 +213,20 @@ export interface ExportPdfResult {
   error?: string;
 }
 
+export type VideoPreparationStrategy = 'direct' | 'cached' | 'remux' | 'audio-only' | 'transcode';
+
 export interface PrepareVideoResult {
   success?: boolean;
   path?: string;
-  /** true 表示走了 ffmpeg 转码，false 表示原文件可直接播放 */
+  /** true 表示生成了 FFmpeg 缓存输出，false 表示原文件可直接播放 */
   converted?: boolean;
+  strategy?: VideoPreparationStrategy;
+  encoder?: string;
+  cached?: boolean;
+  /** 实际容器 MIME；直接播放时优先于扩展名猜测。 */
+  mimeType?: string;
+  cacheLeaseId?: string;
   error?: string;
-}
-
-export interface UpdatePlanProgressPayload {
-  progress: number;
 }
 
 // ============ 主 API 接口 ============
@@ -220,17 +254,20 @@ export interface ElectronAPI {
   // 观看时长
   getWatchTime: (videoId: string) => Promise<WatchTime>;
   updateWatchTime: (watchTimeData: WatchTimeUpdate) => void;
+  recordPlayback: (events: PlaybackEvent[]) => Promise<PlaybackResult>;
+  flushPlayback: (events: PlaybackEvent[]) => PlaybackResult;
+  getRecentVideos: () => Promise<RecentVideo[]>;
+  relocateVideoProgress: (params: { oldPath: string; newPath: string }) => Promise<RelocateVideoResult>;
+  findMatchingSubtitle: (videoPath: string) => Promise<string | null>;
 
   // AI 请求（主进程代理）
   performAIRequest: (
     requestData: unknown,
-    apiUrl: string,
-    apiKey: string
+    apiUrl: string
   ) => Promise<PerformAIRequestResult>;
   performAIStream: (
     requestData: unknown,
-    apiUrl: string,
-    apiKey: string
+    apiUrl: string
   ) => Promise<{ success?: boolean; requestId?: string; error?: string }>;
   // 可选是为了兼容 createFallbackElectronAPI 的旧对象字面量（preload.js 始终会提供）
   abortAIStream?: (requestId: string) => Promise<AbortAIStreamResult>;
@@ -242,6 +279,7 @@ export interface ElectronAPI {
   getVideoServerPort: () => Promise<number | null>;
   getVideoHttpUrl: (videoPath: string) => Promise<string>;
   prepareVideo: (filePath: string) => Promise<PrepareVideoResult>;
+  releaseVideoCache: (leaseId: string) => Promise<{ success?: boolean; error?: string }>;
   cleanupVideoCache: () => Promise<{ success?: boolean; error?: string }>;
   checkFileExists: (filePath: string) => Promise<boolean>;
 
@@ -254,9 +292,9 @@ export interface ElectronAPI {
   'export-learning-today-pdf'?: (payload: ExportPdfPayload) => Promise<ExportPdfResult>;
 
   // 学习计划
-  saveStudyPlan: (data: SaveStudyPlanPayload) => Promise<{ success?: boolean; error?: string }>;
+  saveStudyPlan: (data: SaveStudyPlanPayload) => Promise<SaveStudyPlanResult>;
   getCurrentStudyPlan: () => Promise<StudyPlanRow | null>;
-  updatePlanProgress: (progress: UpdatePlanProgressPayload) => Promise<{ success?: boolean; error?: string }>;
+  updatePlanProgress: (progress: UpdatePlanProgressPayload) => Promise<UpdatePlanProgressResult>;
 
   // highlights CRUD
   createHighlight: (data: CreateHighlightInput) => Promise<CreateHighlightResult>;
@@ -266,6 +304,11 @@ export interface ElectronAPI {
   updateHighlight: (params: { id: string } & Partial<Highlight>) => Promise<{ success?: boolean; error?: string }>;
   deleteHighlight: (params: { id: string }) => Promise<{ success?: boolean; error?: string }>;
 
+  extractSentenceAudio: (range: ExtractSentenceAudioInput) => Promise<ExtractSentenceAudioResult>;
+  saveSentence: (clip: SentenceClip) => Promise<SaveSentenceResult>;
+  getSavedSentences: () => Promise<SavedSentencesResult>;
+  readSentenceAudio: (params: { id: string }) => Promise<SentenceAudioResult>;
+
   // highlights SRS
   getDueHighlights: (params: GetDueHighlightsOptions) => Promise<Highlight[] | { error: string }>;
   submitReview: (params: SubmitReviewOptions) => Promise<SubmitReviewResult>;
@@ -273,6 +316,7 @@ export interface ElectronAPI {
   // highlights Stats
   getHighlightsStats: () => Promise<HighlightsStats>;
   getHighlightsDailyCount: (params: { days?: number }) => Promise<HighlightDailyCount[] | { error: string }>;
+  getDailyLearningStats: (params: DailyLearningStatsOptions) => Promise<DailyLearningStat[] | { error: string }>;
   getTodayHighlights: () => Promise<Highlight[] | { error: string }>;
   getHighlightsByDate: (date: string) => Promise<Highlight[] | { error: string }>;
 

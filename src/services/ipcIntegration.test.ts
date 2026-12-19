@@ -49,32 +49,8 @@ const Database = require('better-sqlite3');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { registerIpcHandlers } = require('../../main/ipc/index.js');
 
-const HIGHLIGHTS_DDL = `
-  CREATE TABLE IF NOT EXISTS highlights (
-    id TEXT PRIMARY KEY,
-    video_path TEXT NOT NULL DEFAULT '',
-    video_title TEXT,
-    start_time REAL,
-    end_time REAL,
-    original_text TEXT NOT NULL,
-    context_before TEXT,
-    context_after TEXT,
-    explanation TEXT,
-    user_note TEXT,
-    language TEXT,
-    status TEXT DEFAULT 'learning',
-    ease REAL DEFAULT 2.5,
-    interval INTEGER DEFAULT 0,
-    repetitions INTEGER DEFAULT 0,
-    next_review TEXT,
-    last_review TEXT,
-    query_count INTEGER DEFAULT 1,
-    last_queried_at TEXT,
-    created_at TEXT DEFAULT (datetime('now')),
-    updated_at TEXT DEFAULT (datetime('now')),
-    UNIQUE(video_path, original_text)
-  );
-`;
+const { initializeDatabase } = require('../../main/database');
+const { authorizeMediaPath, registerGeneratedAudioFile, resetMediaAccess } = require('../../main/services/mediaAccess');
 
 /** 在模块加载时就探测原生绑定，决定后续用例是跑还是跳过 */
 function bootstrap(): {
@@ -83,11 +59,14 @@ function bootstrap(): {
   state: any;
   handlers: Map<string, (e: unknown, p?: unknown) => unknown>;
   listeners: Map<string, (e: unknown, p?: unknown) => void>;
+  sender: any;
+  userDataDir: string;
 } | null {
   try {
-    const dbPath = path.join(os.tmpdir(), `lep-ipc-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lep-ipc-user-'));
+    const dbPath = path.join(userDataDir, `lep-ipc-test-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
     const db = new Database(dbPath);
-    db.exec(HIGHLIGHTS_DDL);
+    initializeDatabase(db);
 
     const handlers = new Map<string, (e: unknown, p?: unknown) => unknown>();
     const listeners = new Map<string, (e: unknown, p?: unknown) => void>();
@@ -101,11 +80,12 @@ function bootstrap(): {
       };
     };
     const store = makeStore();
-    const state: any = { db, mainWindow: null };
+    const sender = { send: jest.fn(), once: jest.fn(), isDestroyed: () => false };
+    const state: any = { db, mainWindow: { webContents: sender } };
 
     registerIpcHandlers({
       app: {
-        getPath: () => os.tmpdir(),
+        getPath: () => userDataDir,
         getVersion: () => '1.1.0',
         on: () => {},
         whenReady: () => Promise.resolve()
@@ -128,7 +108,7 @@ function bootstrap(): {
       autoUpdater: { on: () => {}, checkForUpdatesAndNotify: async () => {} }
     });
 
-    return { db, store, state, handlers, listeners };
+    return { db, store, state, handlers, listeners, sender, userDataDir };
   } catch (e) {
     // eslint-disable-next-line no-console
     console.warn(
@@ -147,7 +127,7 @@ const invoke = (channel: string, payload?: unknown): any => {
   if (!ctx) throw new Error('集成测试上下文未初始化');
   const h = ctx.handlers.get(channel);
   if (!h) throw new Error(`handler 未注册: ${channel}`);
-  return h({}, payload);
+  return h({ sender: ctx.sender }, payload);
 };
 
 /** 调用 ipcMain.on 注册的事件通道（如 loadSubtitle），返回 send 的调用记录 */
@@ -156,18 +136,24 @@ const emit = (channel: string, payload?: unknown): any[] => {
   const fn = ctx.listeners.get(channel);
   if (!fn) throw new Error(`listener 未注册: ${channel}`);
   const sent: any[] = [];
+  const previousWindow = ctx.state.mainWindow;
   ctx.state.mainWindow = {
     webContents: {
       send: (ch: string, data: unknown) => sent.push({ ch, data })
     }
   };
-  fn({}, payload);
+  try {
+    fn({}, payload);
+  } finally {
+    ctx.state.mainWindow = previousWindow;
+  }
   return sent;
 };
 
 d('主进程 IPC 集成测试', () => {
   beforeEach(() => {
-    ctx?.db.exec('DELETE FROM highlights');
+    resetMediaAccess();
+    ctx?.db.exec('DELETE FROM review_logs; DELETE FROM highlights; DELETE FROM stories; DELETE FROM video_progress; DELETE FROM video_relocations; DELETE FROM learning_events; DELETE FROM global_usage; DELETE FROM daily_usage;');
   });
 
   afterAll(() => {
@@ -176,6 +162,7 @@ d('主进程 IPC 集成测试', () => {
     } catch {
       /* ignore */
     }
+    if (ctx) fs.rmSync(ctx.userDataDir, { recursive: true, force: true });
   });
 
   it('reuses prepared statements for repeated queries', () => {
@@ -184,7 +171,7 @@ d('主进程 IPC 集成测试', () => {
       invoke('getHighlightsStats');
       invoke('getHighlightsStats');
       const countCalls = prepareSpy.mock.calls.filter(([sql]) =>
-        String(sql).trim() === 'SELECT COUNT(*) as count FROM highlights'
+        String(sql).trim() === 'SELECT COUNT(*) as count FROM review_items'
       );
       expect(countCalls).toHaveLength(1);
     } finally {
@@ -425,11 +412,11 @@ d('主进程 IPC 集成测试', () => {
       expect(r).toHaveLength(0);
     });
 
-    it('不带 excludeStatus 时返回全部到期词（含 archived）', () => {
+    it('不带 excludeStatus 时同样排除归档词', () => {
       seed('1', 'learning', null);
       seed('2', 'archived', null);
       const r = invoke('getDueHighlights', { limit: 20 }) as any[];
-      expect(r).toHaveLength(2);
+      expect(r.map(x => x.id)).toEqual(['1']);
     });
   });
 
@@ -541,7 +528,9 @@ d('主进程 IPC 集成测试', () => {
     it('只返回所选本地日期的记录，并拒绝非法日期', () => {
       invoke('createHighlight', { video_path: '/v.mp4', original_text: 'today word' });
       invoke('createHighlight', { video_path: '/v.mp4', original_text: 'yesterday word' });
-      ctx!.db.prepare("UPDATE highlights SET created_at = datetime('now', 'localtime', '-1 day') WHERE original_text = 'yesterday word'").run();
+      const previousDay = new Date();
+      previousDay.setDate(previousDay.getDate() - 1);
+      ctx!.db.prepare("UPDATE highlights SET created_at = ? WHERE original_text = 'yesterday word'").run(previousDay.toISOString());
       const localKey = (offset = 0) => {
         const d = new Date();
         d.setDate(d.getDate() + offset);
@@ -553,6 +542,136 @@ d('主进程 IPC 集成测试', () => {
       expect(yesterday.map((row: { original_text: string }) => row.original_text)).toEqual(['yesterday word']);
       expect(invoke('getHighlightsByDate', { date: '2026-02-30' })).toEqual({ error: '日期无效' });
       expect(invoke('getHighlightsByDate', { date: 'bad' })).toEqual({ error: '日期格式无效，应为 YYYY-MM-DD' });
+    });
+  });
+
+  describe('视频路径授权不能被播放记录写入绕过', () => {
+    it('rejects arbitrary paths in playback, relocation, URL and sentence-audio IPC', async () => {
+      const arbitrary = path.join(ctx!.userDataDir, 'private.mp4');
+      fs.writeFileSync(arbitrary, 'private');
+      const now = Date.now();
+
+      ctx!.listeners.get('updateWatchTime')!({ sender: ctx!.sender }, {
+        videoId: arbitrary,
+        deltaSeconds: 1,
+        currentPosition: 1
+      });
+      expect(ctx!.db.prepare('SELECT COUNT(*) AS count FROM video_progress').get().count).toBe(0);
+
+      expect(invoke('recordPlayback', [{
+        id: 'arbitrary-playback',
+        mediaType: 'video',
+        videoId: arbitrary,
+        startedAt: now,
+        endedAt: now + 1000,
+        currentPosition: 1
+      }])).toMatchObject({ success: false, error: '视频未授权' });
+      expect(ctx!.db.prepare('SELECT COUNT(*) AS count FROM video_progress').get().count).toBe(0);
+
+      await expect(invoke('getVideoHttpUrl', arbitrary)).rejects.toThrow('未授权');
+      expect(await invoke('extractSentenceAudio', { videoPath: arbitrary, start: 0, end: 1 }))
+        .toMatchObject({ success: false, error: '视频未授权，请重新选择' });
+    });
+
+    it('still records and relocates a user-selected video', async () => {
+      const selected = path.join(ctx!.userDataDir, 'selected.mp4');
+      const moved = path.join(ctx!.userDataDir, 'moved.mp4');
+      fs.writeFileSync(selected, 'selected');
+      fs.writeFileSync(moved, 'moved');
+      await authorizeMediaPath(selected, ctx!.sender);
+      const now = Date.now();
+      expect(invoke('recordPlayback', [{
+        id: 'selected-playback',
+        mediaType: 'video',
+        videoId: selected,
+        startedAt: now,
+        endedAt: now + 1000,
+        currentPosition: 12
+      }]).success).toBe(true);
+      expect(ctx!.db.prepare('SELECT last_position FROM video_progress WHERE video_id = ?').get(selected).last_position).toBe(12);
+
+      expect(invoke('relocateVideoProgress', { oldPath: selected, newPath: moved }))
+        .toMatchObject({ success: false, error: '新视频必须由用户重新选择' });
+      await authorizeMediaPath(moved, ctx!.sender);
+      expect(invoke('relocateVideoProgress', { oldPath: selected, newPath: moved }))
+        .toMatchObject({ success: true, lastPosition: 12 });
+    });
+  });
+
+  describe('故事音频登记与删除边界', () => {
+    const storiesDir = () => path.join(ctx!.userDataDir, 'stories');
+    const generatedAudio = (name: string, content = 'audio') => {
+      fs.mkdirSync(storiesDir(), { recursive: true });
+      const filePath = path.join(storiesDir(), name);
+      fs.writeFileSync(filePath, content);
+      return filePath;
+    };
+
+    it('registers only recorded TTS output and rejects arbitrary replacement paths', async () => {
+      const generated = generatedAudio('tts_123_recorded.mp3');
+      registerGeneratedAudioFile(generated, { storiesDir: storiesDir() });
+      const saved = invoke('saveStory', { bodyEn: 'story', audioPath: generated, audioSize: 5 });
+      expect(saved.success).toBe(true);
+      expect(invoke('getStory', { id: saved.id }).audio_path).toBe(fs.realpathSync(generated));
+
+      const arbitrary = path.join(ctx!.userDataDir, 'private.mp3');
+      fs.writeFileSync(arbitrary, 'private');
+      expect(invoke('updateStoryAudio', { id: saved.id, audioPath: arbitrary, audioSize: 7 }))
+        .toMatchObject({ error: expect.stringContaining('只能使用应用生成目录') });
+      expect(invoke('getStory', { id: saved.id }).audio_path).toBe(fs.realpathSync(generated));
+
+      const unrecorded = generatedAudio('tts_123_unrecorded.mp3');
+      expect(invoke('saveStory', { bodyEn: 'story', audioPath: unrecorded }))
+        .toMatchObject({ error: expect.stringContaining('不是本次应用生成') });
+    });
+
+    it('keeps historical audio readable but never deletes paths outside app control', async () => {
+      const historical = path.join(ctx!.userDataDir, 'historical.mp3');
+      fs.writeFileSync(historical, 'historical');
+      const inserted = ctx!.db.prepare('INSERT INTO stories(body_en, audio_path) VALUES (?, ?)').run('legacy', historical);
+      expect(await invoke('readAudioFile', historical)).toMatchObject({ success: true, size: 10 });
+      expect(invoke('deleteStory', { id: inserted.lastInsertRowid }).success).toBe(true);
+      expect(fs.existsSync(historical)).toBe(true);
+    });
+
+    it('does not unlink controlled audio while another story still references it', async () => {
+      const generated = generatedAudio('tts_123_shared.mp3');
+      registerGeneratedAudioFile(generated, { storiesDir: storiesDir() });
+      const first = invoke('saveStory', { bodyEn: 'first', audioPath: generated });
+      const second = invoke('saveStory', { bodyEn: 'second', audioPath: generated });
+      expect(invoke('deleteStory', { id: first.id }).success).toBe(true);
+      expect(fs.existsSync(generated)).toBe(true);
+      expect(invoke('deleteStory', { id: second.id }).success).toBe(true);
+      expect(fs.existsSync(generated)).toBe(false);
+    });
+  });
+
+  describe('故事时间戳', () => {
+    it('saveStory 显式写入 UTC 时间，旧 NULL 日期仍可安全读取', () => {
+      const before = Date.now();
+      const saved = invoke('saveStory', {
+        title: 'A story',
+        bodyEn: 'A saved story.',
+        vocabWords: ['save']
+      });
+      const after = Date.now();
+      expect(saved.success).toBe(true);
+      const row = invoke('getStory', { id: saved.id });
+      expect(row.created_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect(Date.parse(row.created_at)).toBeGreaterThanOrEqual(before);
+      expect(Date.parse(row.created_at)).toBeLessThanOrEqual(after);
+
+      ctx!.db.prepare('UPDATE stories SET created_at = NULL WHERE id = ?').run(saved.id);
+      expect(invoke('getStories')).toEqual([expect.objectContaining({ id: saved.id, created_at: null })]);
+    });
+
+    it('按真实时间排序新 ISO 时间、旧 SQLite UTC 时间和未知日期', () => {
+      const insert = ctx!.db.prepare('INSERT INTO stories(title, body_en, created_at) VALUES(?, ?, ?)');
+      insert.run('legacy', 'old', '2026-12-19 15:30:00');
+      insert.run('newer', 'new', '2026-12-19T16:30:00.000Z');
+      insert.run('unknown', 'unknown', null);
+      expect(invoke('getStories').map((row: { title: string }) => row.title))
+        .toEqual(['newer', 'legacy', 'unknown']);
     });
   });
 
@@ -619,6 +738,40 @@ d('主进程 IPC 集成测试', () => {
       expect(stats.masteredHighlights).toBe(1);
       expect(stats.archivedHighlights).toBe(1);
       expect(stats.totalVideos).toBe(2);
+      expect(stats.learningHighlights).toBe(2);
+      expect(stats.dueHighlights).toBe(4);
+    });
+
+    it('25 张到期卡片统计与分页使用同一条件，归档和未到期卡片不计入', () => {
+      const seed = ctx!.db.prepare('INSERT INTO highlights(id, video_path, original_text, status, next_review) VALUES (?, ?, ?, ?, ?)');
+      for (let i = 0; i < 25; i++) seed.run(`due-${i}`, '/movie.mp4', `word ${i}`, i % 2 ? 'reviewed' : 'learning', null);
+      seed.run('archived', '/movie.mp4', 'archived', 'archived', null);
+      seed.run('future', '/movie.mp4', 'future', 'mastered', '2099-01-01 00:00:00');
+      const first = invoke('getDueHighlights', { limit: 20 });
+      expect(first).toHaveLength(20);
+      expect(invoke('getHighlightsStats').dueHighlights).toBe(25);
+      first.forEach((card: { id: string }) => expect(invoke('submitReview', { id: card.id, quality: 2 }).success).toBe(true));
+      expect(invoke('getDueHighlights', { limit: 20 })).toHaveLength(5);
+      expect(invoke('getHighlightsStats').dueHighlights).toBe(5);
+    });
+
+    it('同一卡片跨天复习保留两条审计日志，并按本地日统计连续天数', () => {
+      const result = invoke('createHighlight', { video_path: '/movie.mp4', original_text: 'one sentence' });
+      const yesterday = new Date();
+      yesterday.setDate(yesterday.getDate() - 1);
+      ctx!.db.prepare('UPDATE highlights SET last_review = ? WHERE id = ?').run(yesterday.toISOString(), result.id);
+      initializeDatabase(ctx!.db);
+      initializeDatabase(ctx!.db);
+      expect(invoke('submitReview', { id: result.id, quality: 2 }).success).toBe(true);
+      expect(invoke('getHighlightsStats')).toMatchObject({ todayReviewed: 1, streakDays: 2 });
+      const logs = ctx!.db.prepare('SELECT reviewed_at, quality, source, before_srs, after_srs FROM review_logs WHERE highlight_id = ? ORDER BY reviewed_at').all(result.id);
+      expect(logs).toHaveLength(2);
+      expect(logs[0]).toMatchObject({ source: 'legacy', quality: null });
+      expect(logs[1]).toMatchObject({ source: 'review', quality: 2 });
+      expect(JSON.parse(logs[1].before_srs)).toMatchObject({ repetitions: 0 });
+      expect(JSON.parse(logs[1].after_srs)).toMatchObject({ repetitions: 1 });
+      expect(invoke('submitReview', { id: result.id, quality: 9 }).error).toBeDefined();
+      expect(ctx!.db.prepare('SELECT count(*) as count FROM review_logs WHERE highlight_id = ?').get(result.id).count).toBe(2);
     });
   });
 });

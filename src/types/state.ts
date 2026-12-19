@@ -25,12 +25,6 @@ export interface TimeStatsState {
   sessionTime: number;
 }
 
-export type TimeStatsAction =
-  | { type: 'UPDATE_STATS'; payload: Partial<TimeStatsState> }
-  | { type: 'INCREMENT_SESSION_TIME'; payload?: number }
-  | { type: 'INCREMENT_TOTAL_TIME'; payload?: number }
-  | { type: 'RESET_SESSION_TIME' };
-
 // ============ AI ============
 export interface AiState {
   selectedText: string;

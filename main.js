@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 
 // 统一 userData 路径：dev 模式下 app.getName() = 'lep'（package.json name），
 // 打包后也可能是 'lep'。用 setPath 强制固定为 'LEP'。
@@ -20,6 +21,8 @@ const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 const { registerIpcHandlers } = require('./main/ipc');
 const { startVideoServer } = require('./main/services/videoServer');
+const { authorizeMediaPath } = require('./main/services/mediaAccess');
+const { isTrustedAppUrl } = require('./main/services/ipcSecurity');
 
 // 注册为安全协议，支持流媒体加载
 protocol.registerSchemesAsPrivileged([{ scheme: 'lep', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } }]);
@@ -167,9 +170,11 @@ app.whenReady().then(async () => {
   
   // 检查命令行参数获取开发服务器 URL
   const devServerUrlArg = process.argv.find(arg => arg.startsWith('--devServerUrl='));
-  const devServerUrl = devServerUrlArg?.split('=')[1] || null;
-
-  const startUrl = devServerUrl || `file://${path.join(__dirname, 'build', 'index.html')}`;
+  const devServerUrl = !app.isPackaged && devServerUrlArg
+    ? devServerUrlArg.slice('--devServerUrl='.length)
+    : null;
+  const packagedUrl = pathToFileURL(path.join(__dirname, 'build', 'index.html')).toString();
+  const startUrl = devServerUrl && isTrustedAppUrl(devServerUrl) ? devServerUrl : packagedUrl;
 
   console.log('最终加载URL:', startUrl); // 保留此关键日志
 
@@ -242,6 +247,12 @@ app.whenReady().then(async () => {
       
       if (!result.canceled && result.filePaths.length > 0) {
         const videoPath = result.filePaths[0];
+        try {
+          await authorizeMediaPath(videoPath, mainWindow.webContents);
+        } catch (error) {
+          console.warn('【主进程】所选视频未获授权:', error.message);
+          return null;
+        }
         store.set('lastVideoDir', path.dirname(videoPath));
         const videoName = path.basename(videoPath);
         

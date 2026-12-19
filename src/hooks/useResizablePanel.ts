@@ -14,8 +14,8 @@ interface UseResizablePanelResult {
 }
 
 const useResizablePanel = ({
-  defaultWidth = 360,
-  minWidth = 200,
+  defaultWidth = 420,
+  minWidth = 320,
   maxWidth = 800,
   storageKey = 'sidePanelWidth'
 }: UseResizablePanelOptions = {}): UseResizablePanelResult => {
@@ -24,10 +24,9 @@ const useResizablePanel = ({
 
   useEffect(() => {
     const savedWidth = localStorage.getItem(storageKey);
-    if (savedWidth) {
-      setWidth(parseInt(savedWidth, 10));
-    }
-  }, [storageKey]);
+    const parsed = Number(savedWidth);
+    if (savedWidth && Number.isFinite(parsed)) setWidth(Math.min(maxWidth, Math.max(minWidth, parsed)));
+  }, [storageKey, minWidth, maxWidth]);
 
   const handleDragStart = useCallback((event: React.MouseEvent) => {
     setIsDragging(true);

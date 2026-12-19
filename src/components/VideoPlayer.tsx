@@ -2,6 +2,7 @@ import React, { useRef, useEffect, useState, useCallback, type MutableRefObject 
 import 'video.js/dist/video-js.css';
 import type Player from 'video.js/dist/types/player';
 import { ipcClient } from '../services/ipcClient';
+import type { PrepareVideoResult } from '../types/ipc';
 import useVideoJsPlayer from '../hooks/useVideoJsPlayer';
 import type { SubtitleCue } from '../hooks/useSubtitle';
 
@@ -62,23 +63,32 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
     const subtitleTrackRef = useRef<TextTrack | null>(null);
     const subtitleCueHandlerRef = useRef<(() => void) | null>(null);
     const subtitlesRef = useRef<SubtitleCue[] | undefined>(subtitles);
+    const conversionRequestRef = useRef(0);
+    const currentPathRef = useRef(videoPath);
+    currentPathRef.current = videoPath;
 
     const [internalIsConverting, setInternalIsConverting] = useState<boolean>(false);
+    const [playerReadyVersion, setPlayerReadyVersion] = useState(0);
     const isConverting = externalIsConverting !== undefined ? externalIsConverting : internalIsConverting;
     const setIsConverting = onConversionStateChange || setInternalIsConverting;
 
     onTimeUpdateRef.current = onTimeUpdate;
-    onPlayerReadyRef.current = onPlayerReady;
+    onPlayerReadyRef.current = (player, info) => {
+      setPlayerReadyVersion(version => version + 1);
+      return onPlayerReady?.(player, info);
+    };
     onSubtitleSelectRef.current = onSubtitleSelect;
 
     const handleVideoConversion = useCallback(
-      async (inputPath: string): Promise<string> => {
+      async (inputPath: string): Promise<PrepareVideoResult> => {
+        const request = ++conversionRequestRef.current;
+        const isCurrent = () => request === conversionRequestRef.current && currentPathRef.current === inputPath;
         setIsConverting(true);
         try {
           if (!window.electronAPI?.prepareVideo) {
             console.warn('Electron API不可用，跳过视频转换');
             alert('当前环境不支持视频转换，将直接播放原视频');
-            return inputPath;
+            return { success: true, path: inputPath, converted: false };
           }
 
           const result = await ipcClient.prepareVideo(inputPath);
@@ -88,27 +98,19 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
           const resultPath = result?.path ?? inputPath;
           const converted = (result as { converted?: boolean })?.converted;
           console.log('【VideoPlayer】视频处理结果:', { resultPath, converted });
-          return resultPath;
+          return { ...result, path: resultPath };
         } catch (error) {
           console.error('视频格式处理错误:', error);
-          alert((error as Error).message || '视频处理失败');
+          if (isCurrent()) alert((error as Error).message || '视频处理失败');
           throw error;
         } finally {
-          setIsConverting(false);
+          if (isCurrent()) setIsConverting(false);
         }
       },
       [setIsConverting]
     );
 
-    useEffect(() => {
-      return () => {
-        if (ipcClient.isAvailable()) {
-          ipcClient.cleanupVideoCache().catch(error => {
-            console.error('清理视频缓存失败:', error);
-          });
-        }
-      };
-    }, [videoPath]);
+    useEffect(() => () => { conversionRequestRef.current++; }, []);
 
     useEffect(() => {
       subtitlesRef.current = subtitles;
@@ -243,7 +245,7 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
         console.error('字幕处理过程中出错:', e);
       }
       return cleanup;
-    }, [subtitles, playerRef, playerInitializedRef]);
+    }, [subtitles, playerRef, playerInitializedRef, playerReadyVersion]);
 
     return (
       <div

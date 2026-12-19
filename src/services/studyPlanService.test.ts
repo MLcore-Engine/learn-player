@@ -13,6 +13,7 @@ jest.mock('./ipcClient', () => ({
     getHighlightsStats: jest.fn(),
     getDueHighlights: jest.fn(),
     getTodayHighlights: jest.fn(),
+    getCurrentStudyPlan: jest.fn(),
     saveStudyPlan: jest.fn(),
     performAIRequest: jest.fn()
   }
@@ -31,6 +32,7 @@ const mockIpc = ipcClient as unknown as {
   getHighlightsStats: jest.Mock;
   getDueHighlights: jest.Mock;
   getTodayHighlights: jest.Mock;
+  getCurrentStudyPlan: jest.Mock;
   saveStudyPlan: jest.Mock;
   performAIRequest: jest.Mock;
 };
@@ -39,7 +41,9 @@ const mockResolve = resolveAiConfig as unknown as jest.Mock;
 
 const STATS = {
   totalHighlights: 42,
-  pendingHighlights: 12,
+  pendingHighlights: 3,
+  dueHighlights: 3,
+  learningHighlights: 4,
   reviewedHighlights: 30,
   archivedHighlights: 0,
   masteredHighlights: 8,
@@ -71,7 +75,8 @@ beforeEach(() => {
     { original_text: 'detailed' },
     { original_text: 'nucleus' }
   ]);
-  mockIpc.saveStudyPlan.mockResolvedValue({ success: true });
+  mockIpc.getCurrentStudyPlan.mockResolvedValue(null);
+  mockIpc.saveStudyPlan.mockResolvedValue({ success: true, planId: 1 });
   mockResolve.mockResolvedValue({ apiKey: 'k', apiUrl: 'https://api.stepfun.com/v1/chat/completions', model: 'step-3.5-flash', source: { apiKey: 'store', modelUrl: 'store' } });
 });
 
@@ -82,15 +87,18 @@ describe('studyPlanService.generateStudyPlan', () => {
     expect(result.source).toBe('template');
     expect(result.fallbackReason).toBeUndefined();
     expect(result.planText).toContain('学习周期');
-    expect(result.planText).toContain('**今日到期**: 3');
+    expect(result.planText).toContain('**生成时到期**: 3');
+    expect(mockIpc.getDueHighlights).not.toHaveBeenCalled();
     expect(result.plan.source).toBe('template');
     expect(result.plan.days).toBe(7);
     expect(mockIpc.performAIRequest).not.toHaveBeenCalled();
     expect(mockIpc.saveStudyPlan).toHaveBeenCalledTimes(1);
     expect(mockIpc.saveStudyPlan.mock.calls[0][0]).toMatchObject({
       days: 7,
+      basePlanId: null,
       structuredPlan: expect.objectContaining({ source: 'template', dueCount: 3 })
     });
+    expect(result.planId).toBe(1);
   });
 
   it('ai 模式：解析模型 JSON，返回 AI 计划并落库', async () => {
@@ -234,6 +242,58 @@ describe('studyPlanService.generateStudyPlan', () => {
     expect(result.planText).not.toContain('Day 4:');
   });
 
+  it('保存携带生成开始时的计划基线，供主进程原子校验', async () => {
+    mockIpc.getCurrentStudyPlan.mockResolvedValue({ id: 9 });
+    await studyPlanService.generateStudyPlan({ days: 7, source: 'template' });
+    expect(mockIpc.saveStudyPlan.mock.calls[0][0].basePlanId).toBe(9);
+  });
+
+  it('旧 AI 请求晚于新模板完成时被代次否决，不调用保存', async () => {
+    let resolveAi!: (value: unknown) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    const response = new Promise(resolve => { resolveAi = resolve; });
+    mockIpc.performAIRequest.mockImplementation(() => {
+      markStarted();
+      return response;
+    });
+
+    const oldRequest = studyPlanService.generateStudyPlan({ days: 7, source: 'ai' });
+    await started;
+    const fresh = await studyPlanService.generateStudyPlan({ days: 7, source: 'template' });
+    const rejected = expect(oldRequest).rejects.toMatchObject({ name: 'AbortError' });
+    resolveAi(aiOk(VALID_AI_PAYLOAD));
+    await rejected;
+
+    expect(fresh.source).toBe('template');
+    expect(mockIpc.saveStudyPlan).toHaveBeenCalledTimes(1);
+    expect(mockIpc.saveStudyPlan.mock.calls[0][0].structuredPlan.source).toBe('template');
+  });
+
+  it('页面卸载取消后，即使 AI 失败也不回退模板或落库', async () => {
+    let rejectAi!: (error: Error) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    mockIpc.performAIRequest.mockImplementation(() => {
+      markStarted();
+      return new Promise((_, reject) => { rejectAi = reject; });
+    });
+
+    const pending = studyPlanService.generateStudyPlan({ days: 7, source: 'ai' });
+    await started;
+    studyPlanService.cancelStudyPlanGeneration();
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    rejectAi(new Error('网络失败'));
+    await rejected;
+    expect(mockIpc.saveStudyPlan).not.toHaveBeenCalled();
+  });
+
+  it('主进程保存 guard 拒绝时向调用方返回冲突错误', async () => {
+    mockIpc.saveStudyPlan.mockResolvedValue({ error: '学习计划已更新，请刷新后重试' });
+    await expect(studyPlanService.generateStudyPlan({ days: 7, source: 'template' }))
+      .rejects.toThrow('学习计划已更新，请刷新后重试');
+  });
+
   it('上下文采集失败时仍能生成计划', async () => {
     mockIpc.getHighlightsStats.mockRejectedValue(new Error('db error'));
     mockIpc.getDueHighlights.mockRejectedValue(new Error('db error'));
@@ -241,7 +301,7 @@ describe('studyPlanService.generateStudyPlan', () => {
 
     const result = await studyPlanService.generateStudyPlan({ days: 7, source: 'template' });
 
-    expect(result.planText).toContain('**总词数**: 0');
+    expect(result.planText).toContain('**学习记录数**: 0');
     expect(result.plan.dueCount).toBe(0);
     expect(result.plan.recentWords).toEqual([]);
   });

@@ -7,6 +7,9 @@ import ApiKeySettings from './components/ApiKeySettings';
 import ErrorBoundary from './components/ErrorBoundary';
 import { useApiKey } from './hooks/useApiKey';
 import { useElectronIPC } from './hooks/useElectronIPC';
+import { useSentenceStudy } from './hooks/useSentenceStudy';
+import { useListeningShortcuts } from './hooks/useListeningShortcuts';
+import { SENTENCE_TAB } from './components/SidePanelTabs';
 import type { PlayerReadyInfo } from './components/VideoPlayer';
 import type Player from 'video.js/dist/types/player';
 
@@ -26,9 +29,17 @@ const AppContent: React.FC = () => {
     saveApiKey
   } = useApiKey();
 
-  useElectronIPC();
+  const { selectVideo } = useElectronIPC();
 
   const [hasExternalSubtitles, setHasExternalSubtitles] = useState<boolean>(false);
+  const [panelTab, setPanelTab] = useState(SENTENCE_TAB);
+  const sentenceStudy = useSentenceStudy();
+  const { capture } = sentenceStudy;
+  const handleCaptureSentence = useCallback(() => {
+    setPanelTab(SENTENCE_TAB);
+    void capture();
+  }, [capture]);
+  useListeningShortcuts(handleCaptureSentence, Boolean(sentenceStudy.busy));
 
   const handlePlayerReady = useCallback((_player: Player, info?: PlayerReadyInfo): void => {
     if (info && typeof info.hasExternalSubtitles === 'boolean') {
@@ -64,10 +75,11 @@ const AppContent: React.FC = () => {
           overflow: 'hidden'
         }}
       >
-        <VideoContainer onPlayerReady={handlePlayerReady} onSubtitlesChange={setHasExternalSubtitles} />
+        <VideoContainer onPlayerReady={handlePlayerReady} onSubtitlesChange={setHasExternalSubtitles} onSelectVideo={selectVideo} />
 
         <AIProviders>
-          <SidePanel hasExternalSubtitles={hasExternalSubtitles} />
+          <SidePanel hasExternalSubtitles={hasExternalSubtitles} panelTab={panelTab} onTabChange={setPanelTab}
+            sentenceStudy={sentenceStudy} onCaptureSentence={handleCaptureSentence} />
         </AIProviders>
       </div>
     </>

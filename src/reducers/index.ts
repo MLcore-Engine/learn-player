@@ -1,8 +1,6 @@
 import type {
   VideoState,
   VideoAction,
-  TimeStatsState,
-  TimeStatsAction,
   AiState,
   AiAction,
   ApiKeyState,
@@ -13,7 +11,9 @@ import type {
 export const videoReducer = (state: VideoState, action: VideoAction): VideoState => {
   switch (action.type) {
     case 'SET_VIDEO_PATH':
-      return { ...state, videoPath: action.payload };
+      return state.videoPath === action.payload ? state : {
+        ...state, videoPath: action.payload, duration: 0, isPlaying: false, subtitleText: '', isLoaded: false
+      };
     case 'SET_DURATION':
       return { ...state, duration: action.payload };
     case 'SET_IS_PLAYING':
@@ -22,34 +22,6 @@ export const videoReducer = (state: VideoState, action: VideoAction): VideoState
       return { ...state, subtitleText: action.payload };
     case 'SET_VIDEO_LOADED':
       return { ...state, isLoaded: action.payload };
-    default:
-      return state;
-  }
-};
-
-// 时间统计的 reducer
-export const timeStatsReducer = (state: TimeStatsState, action: TimeStatsAction): TimeStatsState => {
-  switch (action.type) {
-    case 'UPDATE_STATS':
-      return {
-        ...state,
-        ...action.payload
-      };
-    case 'INCREMENT_SESSION_TIME':
-      return {
-        ...state,
-        sessionTime: state.sessionTime + (action.payload || 60)
-      };
-    case 'INCREMENT_TOTAL_TIME':
-      return {
-        ...state,
-        totalTime: state.totalTime + (action.payload || 60)
-      };
-    case 'RESET_SESSION_TIME':
-      return {
-        ...state,
-        sessionTime: 0
-      };
     default:
       return state;
   }

@@ -41,14 +41,14 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
         sx={{
           width: '100%',
           position: 'relative',
-          pt: 1.5,
-          pb: 0.5,
-          px: 2,
+          pt: 1.25,
+          pb: 1,
+          px: 1.5,
           backgroundColor: 'background.paper',
-          borderBottom: '1px solid rgba(255,255,255,0.08)'
+          borderBottom: '1px solid', borderColor: 'divider'
         }}
       >
-        <Box sx={{ display: 'flex', flexDirection: 'row', justifyContent: 'space-between', gap: 2 }}>
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
           <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <OCRContainer
@@ -60,7 +60,7 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
             </Box>
             <TranscribeButton />
           </Box>
-          <Box sx={{ flex: '0 0 auto', display: 'flex', justifyContent: 'flex-end', alignItems: 'center' }}>
+          <Box sx={{ bgcolor: '#f4f7f8', borderRadius: 2, px: 0.75, py: 0.5 }}>
             <TimeStats {...timeStatsProps} smallFont horizontal />
           </Box>
         </Box>

@@ -1,22 +1,20 @@
-import React, { lazy, Suspense, useMemo, useState, type ErrorInfo, type ReactNode } from 'react';
-import { Box, Button, CircularProgress, Typography } from '@mui/material';
+import React, { useRef, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Box, Button, Typography } from '@mui/material';
 import AIContainer from '../containers/AIContainer';
-
-type TabProps = { onBackToSubtitle?: () => void };
-type TabModule = { default: React.ComponentType<TabProps> };
-type TabLoader = () => Promise<TabModule>;
-
-const TAB_LOADERS: Record<number, TabLoader> = {
-  1: () => import('./tabs/ReviewTab'),
-  2: () => import('./tabs/StatsTab'),
-  3: () => import('./tabs/PlanTab'),
-  4: () => import('./tabs/SummaryTab'),
-  5: () => import('./tabs/StoryTab')
-};
+import SentenceTab from './tabs/SentenceTab';
+import ReviewTab from './tabs/ReviewTab';
+import StatsTab from './tabs/StatsTab';
+import PlanTab from './tabs/PlanTab';
+import SummaryTab from './tabs/SummaryTab';
+import { SENTENCE_TAB } from './SidePanelTabs';
+import type { SentenceStudy } from '../hooks/useSentenceStudy';
 
 export interface SidePanelContentProps {
   panelTab: number;
+  onTabChange: (value: number) => void;
   onBackToSubtitle: () => void;
+  sentenceStudy: SentenceStudy;
+  onCaptureSentence: () => void;
 }
 
 interface TabErrorBoundaryProps {
@@ -29,7 +27,7 @@ interface TabErrorBoundaryState {
   error: Error | null;
 }
 
-/** Keeps a failed lazy chunk from taking down the whole sidebar. */
+/** Keeps a failed tab from taking down the whole sidebar. */
 class TabErrorBoundary extends React.Component<TabErrorBoundaryProps, TabErrorBoundaryState> {
   state: TabErrorBoundaryState = { hasError: false, error: null };
 
@@ -75,67 +73,59 @@ class TabErrorBoundary extends React.Component<TabErrorBoundaryProps, TabErrorBo
   }
 }
 
-interface LazyTabProps extends TabProps {
-  tab: number;
-  retryKey: number;
-}
-
-const LazyTab: React.FC<LazyTabProps> = ({ tab, retryKey, onBackToSubtitle }) => {
-  const Component = useMemo(() => {
-    void retryKey; // A new lazy instance forces a fresh import() after a failed chunk.
-    const loader = TAB_LOADERS[tab];
-    return loader ? lazy(loader) : null;
-  }, [tab, retryKey]);
-
-  if (!Component) return null;
-  return <Component onBackToSubtitle={onBackToSubtitle} />;
-};
-
-// Tab 索引约定：0=解释, 1=复习, 2=统计, 3=计划, 4=总结, 5=故事
-const SidePanelContent: React.FC<SidePanelContentProps> = ({ panelTab, onBackToSubtitle }) => {
+// Tab 索引约定：0=解释, 1=复习, 2=统计, 3=计划, 4=总结
+const SidePanelContent: React.FC<SidePanelContentProps> = ({ panelTab, onTabChange, onBackToSubtitle, sentenceStudy, onCaptureSentence }) => {
   const [retryVersions, setRetryVersions] = useState<Record<number, number>>({});
+  const summaryMountedRef = useRef(panelTab === 4);
+  if (panelTab === 4) summaryMountedRef.current = true;
   const retryVersion = retryVersions[panelTab] || 0;
 
-  const handleRetry = (): void => {
-    setRetryVersions(prev => ({ ...prev, [panelTab]: (prev[panelTab] || 0) + 1 }));
+  const handleRetry = (tab: number = panelTab): void => {
+    setRetryVersions(prev => ({ ...prev, [tab]: (prev[tab] || 0) + 1 }));
   };
 
   const renderTab = (): React.ReactNode => {
     switch (panelTab) {
+      case SENTENCE_TAB:
+        return <SentenceTab study={sentenceStudy} onCapture={onCaptureSentence} />;
       case 0:
         return <AIContainer onBackToSubtitles={onBackToSubtitle} />;
       case 1:
+        return <ReviewTab onBackToSubtitle={onBackToSubtitle} onOpenStudy={() => onTabChange(SENTENCE_TAB)} />;
       case 2:
+        return <StatsTab onBackToSubtitle={onBackToSubtitle} onOpenReview={() => onTabChange(1)} />;
       case 3:
-      case 4:
-      case 5:
-        return <LazyTab tab={panelTab} retryKey={retryVersion} onBackToSubtitle={onBackToSubtitle} />;
+        return <PlanTab onBackToSubtitle={onBackToSubtitle} onOpenReview={() => onTabChange(1)} />;
       default:
         return <AIContainer onBackToSubtitles={onBackToSubtitle} />;
     }
   };
 
+  const summary = summaryMountedRef.current ? (
+    <TabErrorBoundary key={`summary-${retryVersions[4] || 0}`} onRetry={() => handleRetry(4)}>
+      <Box sx={{ flex: 1, minHeight: 0, display: panelTab === 4 ? 'flex' : 'none', flexDirection: 'column' }}>
+        <SummaryTab active={panelTab === 4} onBackToSubtitle={onBackToSubtitle} />
+      </Box>
+    </TabErrorBoundary>
+  ) : null;
+
   return (
     <Box
       sx={{
         flex: 1,
+        minHeight: 0,
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
         backgroundColor: 'background.default'
       }}
     >
-      <TabErrorBoundary key={`${panelTab}-${retryVersion}`} onRetry={handleRetry}>
-        <Suspense
-          fallback={
-            <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', flex: 1 }}>
-              <CircularProgress size={28} />
-            </Box>
-          }
-        >
+      {summary}
+      {panelTab !== 4 && (
+        <TabErrorBoundary key={`${panelTab}-${retryVersion}`} onRetry={() => handleRetry()}>
           {renderTab()}
-        </Suspense>
-      </TabErrorBoundary>
+        </TabErrorBoundary>
+      )}
     </Box>
   );
 };

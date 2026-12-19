@@ -101,9 +101,10 @@
 | 平台 | 文件 |
 |---|---|
 | macOS（Apple Silicon / M1/M2/M3/M4） | `LEP-*-arm64.dmg` |
+| macOS（Intel） | `LEP-*-x64.dmg` |
 | Windows 10/11 (x64) | `LEP-Setup-*.exe` |
 
-> Intel Mac 用户暂未提供 x64 包，可自行从源码打包；或在 issue 区留言我加进发布矩阵。
+安装包内置对应平台的 FFmpeg，播放和视频格式转换无需另外安装 FFmpeg 或 ffprobe。各平台的安装包以 Releases 页实际提供的资产为准。
 
 ### ⚠️ macOS 首次打开提示"已损坏"？
 
@@ -211,20 +212,18 @@ npm run build:win    # Windows（需在 Windows 上执行）
 
 - 推一个 `v*` 开头的 tag，会在 3 个 Runner 上并行打包并自动创建 GitHub Release：
   - `macos-latest` → `LEP-*-arm64.dmg`（Apple Silicon）
-  - `macos-13` → `LEP-*-x64.dmg`（Intel Mac）
+  - `macos-15-intel` → `LEP-*-x64.dmg`（Intel Mac）
   - `windows-latest` → `LEP-Setup-*.exe`
 - 也可以在 Actions 页手动触发（`workflow_dispatch`）。
 
 ```bash
-git tag v1.1.0
-git push origin v1.1.0   # 触发自动构建 + 发布
+git tag v1.3.0
+git push github v1.3.0   # 触发自动构建 + 发布
 ```
 
 > **自动更新**：`package.json` 的 `build.publish` 已配置为 GitHub Provider，
 > electron-builder 会为每个平台生成 `latest-mac.yml` / `latest.yml`，
-> workflow 会把这些文件一起上传到 Release。App 启动时会读取它们检查新版本，
-> 所以**只有走这条 CI 流程产出的 Release 才能被自动更新识别**；
-> 手动本地打包上传的 Release 缺少这些文件，App 会跳过更新检查（不影响使用）。
+> workflow 会将两个 macOS 架构的更新清单合并，并同时上传 Windows 更新清单和 blockmap 文件。App 启动后使用对应更新清单检查版本；手动上传本地构建时也应从同一构建上传对应的更新清单和 blockmap。
 
 ---
 

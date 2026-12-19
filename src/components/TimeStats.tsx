@@ -26,10 +26,11 @@ const TimeStats = React.memo<TimeStatsProps>(
     const formatTime =
       externalFormatTime ||
       ((seconds: number): string => {
-        const totalMinutes = Math.floor((seconds || 0) / 60);
+        const totalSeconds = Math.max(0, Math.floor(seconds || 0));
+        const totalMinutes = Math.floor(totalSeconds / 60);
         const hrs = Math.floor(totalMinutes / 60);
         const mins = totalMinutes % 60;
-        return [hrs.toString().padStart(2, '0'), mins.toString().padStart(2, '0')].join(':');
+        return [hrs, mins, totalSeconds % 60].map(value => String(value).padStart(2, '0')).join(':');
       });
 
     const remaining =
@@ -40,7 +41,7 @@ const TimeStats = React.memo<TimeStatsProps>(
 
     if (horizontal) {
       return (
-        <Box sx={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 2 }}>
+        <Box sx={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
           <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flex: 1 }}>
             <Typography variant="caption" color="text.secondary" sx={{ fontSize: captionSize }}>总时长</Typography>
             <Typography variant="body2" color="primary" sx={{ fontWeight: 500, fontSize }}>{formatTime(totalTime)}</Typography>

@@ -106,7 +106,7 @@ if [[ ! -d "$MOUNTED_APP" ]]; then
   exit 1
 fi
 
-echo "==> 备份旧版本并安装新版本"
+echo "==> 替换旧版本并安装新版本"
 if [[ -d "$APP_TARGET" ]]; then
   BACKUP="${APP_TARGET}.backup-$(date +%Y%m%d-%H%M%S)"
   run_privileged mv "$APP_TARGET" "$BACKUP"
@@ -126,7 +126,8 @@ run_privileged xattr -dr com.apple.quarantine "$APP_TARGET" 2>/dev/null || true
 
 echo "==> 安装完成: $APP_TARGET"
 if [[ -n "$BACKUP" && -d "$BACKUP" ]]; then
-  echo "    旧版本备份: $BACKUP"
+  run_privileged rm -rf "$BACKUP"
+  echo "    已清理旧版本"
 fi
 
 if [[ "$LAUNCH" == 1 ]]; then

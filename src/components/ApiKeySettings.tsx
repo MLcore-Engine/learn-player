@@ -58,6 +58,8 @@ const ApiKeySettings: React.FC<ApiKeySettingsProps> = ({
       <div style={{ marginBottom: '15px' }}>
         <input
           type="password"
+          autoComplete="off"
+          spellCheck={false}
           value={apiKey}
           onChange={(e) => onApiKeyChange(e.target.value)}
           placeholder="输入新的 STEP_API_KEY (留空则清除)"
@@ -76,7 +78,7 @@ const ApiKeySettings: React.FC<ApiKeySettingsProps> = ({
       <button onClick={onSave}>保存</button>
       <button onClick={onCancel} style={{ marginLeft: '10px' }}>取消</button>
       <p style={{ fontSize: '0.8em', marginTop: '10px', color: '#aaa' }}>
-        API Key 将被加密存储在本地。留空并保存可以清除已存储的 Key。
+        API Key 由 Electron safeStorage 加密保存在系统密钥链中，不会返回渲染进程。旧配置仅在成功迁移并校验后删除；留空并保存可明确清除已存储的 Key。
       </p>
     </div>
   );

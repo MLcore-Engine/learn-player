@@ -20,15 +20,15 @@ const PHASE_LABELS: Record<TranscribePhase, string> = {
 const baseButtonStyle: React.CSSProperties = {
   padding: '8px 4px',
   borderRadius: 8,
-  border: '1px solid #1976d2',
-  background: '#fff',
-  color: '#1976d2',
+  border: '1px solid #d8e7e3',
+  background: '#f6faf9',
+  color: '#087f73',
   fontWeight: 600,
   fontSize: 13,
   letterSpacing: 0.5,
   lineHeight: 1.2,
   minHeight: 35,
-  boxShadow: '0 1px 4px rgba(25, 118, 210, 0.06)',
+  boxShadow: 'none',
   transition: 'background 0.2s, color 0.2s',
   whiteSpace: 'nowrap',
   overflow: 'hidden',
@@ -39,7 +39,7 @@ const baseButtonStyle: React.CSSProperties = {
 const hintStyle: React.CSSProperties = {
   fontSize: 11,
   lineHeight: 1.3,
-  color: 'rgba(255,255,255,0.65)',
+  color: '#647381',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
   whiteSpace: 'nowrap'
@@ -118,15 +118,15 @@ const TranscribeButton = React.memo<TranscribeButtonProps>(({ className }) => {
         <span style={hintStyle}>请先打开视频</span>
       )}
       {!transcribing && error && (
-        <span role="alert" title={error} style={{ ...hintStyle, color: '#ff8a80' }}>
+        <span role="alert" title={error} style={{ ...hintStyle, color: '#b84745' }}>
           {error}
         </span>
       )}
       {!transcribing && !error && lastResult?.cached && (
-        <span style={{ ...hintStyle, color: '#81c784' }}>已使用缓存</span>
+        <span style={{ ...hintStyle, color: '#16805c' }}>已使用缓存</span>
       )}
       {!transcribing && !error && lastResult && !lastResult.cached && (
-        <span style={{ ...hintStyle, color: '#81c784' }}>
+        <span style={{ ...hintStyle, color: '#16805c' }}>
           {`已生成 ${lastResult.cueCount} 条字幕`}
         </span>
       )}

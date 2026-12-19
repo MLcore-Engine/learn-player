@@ -5,83 +5,49 @@ import { ipcClient } from '../services/ipcClient';
 
 export interface VideoConversionProgressProps {
   isVisible: boolean;
-  onCancel?: () => void;
+  videoPath: string;
 }
 
 interface ProgressPayload {
   percent?: number;
   timemark?: string;
   inputPath?: string;
-  fps?: number;
+  fps?: number | string;
+  phase?: 'remux' | 'audio-only' | 'transcode' | 'fallback';
+  encoder?: string;
+  message?: string;
 }
 
-interface ConversionCompletePayload {
-  success: boolean;
-  error?: string;
-}
+const progressStatus = (data: ProgressPayload): string => {
+  if (data.phase === 'fallback') return data.message || '正在回退到兼容的软件转码…';
+  if (data.phase === 'remux') return '无损 remux · 保留原始画质和声音';
+  if (data.phase === 'audio-only') return '仅转换音频 · 保留原始画面';
+  if (data.phase === 'transcode') {
+    const mode = data.encoder === 'h264_videotoolbox' ? '硬件转码' : '软件转码';
+    return data.fps ? `${mode} · ${data.fps} fps` : `${mode}…`;
+  }
+  return data.fps ? `转换中 · ${data.fps} fps` : '转换中…';
+};
 
-const VideoConversionProgress: React.FC<VideoConversionProgressProps> = ({ isVisible, onCancel }) => {
-  const [progress, setProgress] = useState<number>(0);
-  const [status, setStatus] = useState<string>('准备中...');
-  const [currentFile, setCurrentFile] = useState<string>('');
-  const [estimatedTime, setEstimatedTime] = useState<string>('');
+const VideoConversionProgress: React.FC<VideoConversionProgressProps> = ({ isVisible, videoPath }) => {
+  const [progress, setProgress] = useState<number | null>(null);
+  const [status, setStatus] = useState('准备中…');
+  const [timemark, setTimemark] = useState('');
 
   useEffect(() => {
-    if (!isVisible) return;
-
-    const handleProgress = (...args: unknown[]): void => {
-      const progressData = args[0] as ProgressPayload | undefined;
-      if (!progressData) return;
-      console.log('转换进度:', progressData);
-
-      if (typeof progressData.percent === 'number') {
-        setProgress(progressData.percent);
-      } else if (progressData.timemark) {
-        setProgress(Math.min(95, Math.random() * 90 + 5));
-      }
-
-      if (progressData.inputPath) {
-        const fileName =
-          progressData.inputPath.split('/').pop() ||
-          progressData.inputPath.split('\\').pop() ||
-          '';
-        setCurrentFile(fileName);
-      }
-
-      if (progressData.fps) {
-        setStatus(`转换中... ${progressData.fps} fps`);
-      } else {
-        setStatus('转换中...');
-      }
-
-      if (progressData.timemark && progressData.timemark !== '00:00:00.00') {
-        setEstimatedTime(`已处理: ${progressData.timemark}`);
-      }
-    };
-
-    const handleConversionComplete = (...args: unknown[]): void => {
-      const result = args[0] as ConversionCompletePayload | undefined;
-      if (!result) return;
-      if (result.success) {
-        setProgress(100);
-        setStatus('转换完成');
-        setTimeout(() => {
-          onCancel && onCancel();
-        }, 2000);
-      } else {
-        setStatus(`转换失败: ${result.error ?? '未知错误'}`);
-        setProgress(0);
-      }
-    };
-
-    const cleanupProgress = ipcClient.onConversionProgress(handleProgress);
-    const cleanupComplete = ipcClient.onConversionComplete(handleConversionComplete);
-
-    return () => {
-      if (cleanupProgress) cleanupProgress();
-      if (cleanupComplete) cleanupComplete();
-    };
-  }, [isVisible, onCancel]);
+    if (!isVisible) return undefined;
+    setProgress(null);
+    setStatus('准备中…');
+    setTimemark('');
+    return ipcClient.onConversionProgress((...args: unknown[]) => {
+      const data = args[0] as ProgressPayload | undefined;
+      if (!data || data.inputPath !== videoPath) return;
+      setProgress(typeof data.percent === 'number' && Number.isFinite(data.percent)
+        ? Math.min(100, Math.max(0, data.percent)) : null);
+      setTimemark(data.timemark || '');
+      setStatus(progressStatus(data));
+    });
+  }, [isVisible, videoPath]);
 
   if (!isVisible) return null;
 
@@ -92,27 +58,21 @@ const VideoConversionProgress: React.FC<VideoConversionProgressProps> = ({ isVis
           视频格式转换
         </Typography>
 
-        {currentFile && (
-          <Box mb={2}>
-            <Chip label={`文件: ${currentFile}`} variant="outlined" size="small" sx={{ maxWidth: '100%' }} />
-          </Box>
-        )}
+        <Box mb={2}>
+          <Chip label={videoPath.split(/[/\\]/).pop()} variant="outlined" size="small" sx={{ maxWidth: '100%' }} />
+        </Box>
 
         <Box mb={2}>
           <Typography variant="body2" color="text.secondary" gutterBottom>
             {status}
           </Typography>
-          <LinearProgress variant="determinate" value={progress} sx={{ height: 8, borderRadius: 4 }} />
+          <LinearProgress variant={progress === null ? "indeterminate" : "determinate"} value={progress ?? 0} sx={{ height: 8, borderRadius: 4 }} />
           <Typography variant="caption" color="text.secondary" sx={{ mt: 1 }}>
-            {Math.round(progress)}% 完成
+            {progress === null
+              ? (timemark ? `正在处理 · 已处理 ${timemark}` : '正在处理视频')
+              : `${Math.round(progress)}% 完成`}
           </Typography>
         </Box>
-
-        {estimatedTime && (
-          <Typography variant="caption" color="text.secondary">
-            {estimatedTime}
-          </Typography>
-        )}
       </ProgressContainer>
     </ProgressOverlay>
   );

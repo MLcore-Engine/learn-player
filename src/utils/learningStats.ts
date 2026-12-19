@@ -30,9 +30,7 @@ const LEVEL_LABEL: Record<MasteryLevel, string> = {
 /**
  * 把 HighlightsStats 拆成四个状态的占比。
  *
- * - `pendingHighlights` 在语义上等价于「学习中」（未进入复习队列），
- *   因此 learning 段取 max(pending, total - reviewed - archived - mastered)，
- *   避免后端两个字段不同步时出现负值。
+ * - 学习状态与到期数量分别统计，到期的已复习或已掌握卡片仍保持原学习状态。
  * - total 为 0 时返回全 0 段，percent 全为 0。
  */
 export const buildMasteryDistribution = (
@@ -57,7 +55,7 @@ export const buildMasteryDistribution = (
   const reviewed = Math.max(0, stats?.reviewedHighlights ?? 0);
   const archived = Math.max(0, stats?.archivedHighlights ?? 0);
   const mastered = Math.max(0, stats?.masteredHighlights ?? 0);
-  const learning = Math.max(0, stats?.pendingHighlights ?? total - reviewed - archived - mastered);
+  const learning = Math.max(0, stats?.learningHighlights ?? total - reviewed - archived - mastered);
 
   const raw: Array<{ level: MasteryLevel; count: number }> = [
     { level: 'learning', count: learning },
@@ -85,37 +83,73 @@ export const calcMasteryRate = (stats: Partial<HighlightsStats> | null | undefin
 
 /** 把秒数格式化成 "1h 5m" / "42m" */
 export const formatDuration = (seconds: number): string => {
-  if (!seconds || seconds <= 0) return '0m';
+  if (!seconds || seconds <= 0) return '0s';
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
+  const s = Math.floor(seconds % 60);
+  const suffix = s > 0 ? ` ${s}s` : '';
+  if (h > 0) return `${h}h ${m}m${suffix}`;
+  if (m > 0) return `${m}m${suffix}`;
+  return `${s}s`;
+};
+
+/** 本地自然日密钥，避免 UTC 日期在午夜附近错一天。 */
+export const formatLocalDate = (date: Date = new Date()): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+/** 校验 YYYY-MM-DD 是否为真实本地日历日期，并返回跨夏令时稳定的日序号。 */
+export const parseLocalDate = (value: string): number | null => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return Math.floor(Date.UTC(year, month - 1, day) / 86400000);
 };
 
 /**
  * 根据计划创建时间推算「今天是第几天」。
  * 返回 1..days 之间的整数；createdAt 缺失或非法时返回 1。
+ * 只比较本地年月日，不使用 24 小时毫秒差，避免夏令时偏移。
  */
-export const calcPlanDayIndex = (createdAt: string | undefined, days: number): number => {
+export const calcPlanDayIndex = (createdAt: string | undefined, days: number, today: Date = new Date()): number => {
   const safeDays = Math.max(1, Math.floor(days) || 1);
   if (!createdAt) return 1;
-  const created = new Date(createdAt).getTime();
-  if (Number.isNaN(created)) return 1;
-
-  const MS_PER_DAY = 24 * 60 * 60 * 1000;
-  // 用本地日期比较，避免时区把「今天生成的计划」算成第 0 天或第 2 天
-  const startOfDay = (ts: number): number => {
-    const d = new Date(ts);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  };
-  const diffDays = Math.floor((startOfDay(Date.now()) - startOfDay(created)) / MS_PER_DAY);
+  const created = new Date(createdAt);
+  if (Number.isNaN(created.getTime())) return 1;
+  const start = parseLocalDate(formatLocalDate(created));
+  const current = parseLocalDate(formatLocalDate(today));
+  if (start === null || current === null) return 1;
+  const diffDays = current - start;
   return Math.min(Math.max(diffDays + 1, 1), safeDays);
 };
 
-/** 由「第几天」推算完成进度百分比 */
-export const calcPlanProgress = (dayIndex: number, days: number): number => {
+/** 实际进度只按去重后的打卡日期计算，跳过的日期不补算。 */
+export const calcPlanProgress = (completedDates: readonly string[], days: number): number => {
   const safeDays = Math.max(1, Math.floor(days) || 1);
-  const safeDay = Math.min(Math.max(Math.floor(dayIndex) || 1, 1), safeDays);
-  return Math.round((safeDay / safeDays) * 100);
+  const completed = new Set(completedDates.filter(date => parseLocalDate(date) !== null)).size;
+  return Math.round((Math.min(completed, safeDays) / safeDays) * 100);
+};
+
+/** 日期必须位于计划周期内，且不能记录未来。 */
+export const isPlanCheckinDate = (
+  date: string,
+  createdAt: string | undefined,
+  days: number,
+  today: Date = new Date()
+): boolean => {
+  const target = parseLocalDate(date);
+  const todayKey = parseLocalDate(formatLocalDate(today));
+  if (target === null || todayKey === null || !createdAt) return false;
+  const created = new Date(createdAt);
+  if (Number.isNaN(created.getTime())) return false;
+  const start = parseLocalDate(formatLocalDate(created));
+  const safeDays = Math.max(1, Math.floor(days) || 1);
+  return start !== null && target >= start && target <= todayKey && target < start + safeDays;
 };

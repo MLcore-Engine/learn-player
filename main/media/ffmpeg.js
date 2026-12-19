@@ -8,7 +8,8 @@ if (!fs.existsSync(ffmpegPath)) {
 }
 
 ffmpeg.setFfmpegPath(ffmpegPath);
-ffmpeg.setFfprobePath(ffmpegPath);
+// ffprobe is not shipped by @ffmpeg-installer. Media inspection uses the
+// `ffmpeg -i` banner parser in main/mediaProbe.js instead.
 
 console.log('FFmpeg路径:', ffmpegPath);
 

@@ -68,7 +68,6 @@ async function recognizeViaServer(
   }
 
   const cfg = await resolveAiConfig({ requireApiKey: true });
-  const apiKey = cfg.apiKey || '';
   const baseUrl = cfg.apiUrl || '';
 
   let isStepFun = false;
@@ -122,7 +121,7 @@ async function recognizeViaServer(
     };
   }
 
-  const result = await ipcClient.performAIRequest(requestData, performUrl, apiKey);
+  const result = await ipcClient.performAIRequest(requestData, performUrl);
   if (!result || result.success !== true) {
     throw new Error(result?.error || '服务端 OCR 请求失败');
   }

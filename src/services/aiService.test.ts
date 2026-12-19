@@ -11,7 +11,7 @@ jest.mock('axios', () => ({
 jest.mock('./ipcClient', () => ({
   ipcClient: {
     isAvailable: jest.fn(() => true),
-    getApiKey: jest.fn(async () => ({ apiKey: 'test', modelUrl: 'https://example.test/v1' })),
+    getApiKey: jest.fn(async () => ({ success: true, hasApiKey: true, modelUrl: 'https://example.test/v1' })),
     onAiStream: jest.fn(),
     performAIStream: jest.fn(),
     abortAIStream: jest.fn(async () => undefined)
@@ -41,7 +41,8 @@ describe('AIService streaming', () => {
     jest.clearAllMocks();
     (ipcClient.isAvailable as jest.Mock).mockReturnValue(true);
     (ipcClient.getApiKey as jest.Mock).mockResolvedValue({
-      apiKey: 'test',
+      success: true,
+      hasApiKey: true,
       modelUrl: 'https://example.test/v1'
     });
     abortMock().mockResolvedValue({ success: true });

@@ -16,11 +16,17 @@ const allowedInvokeChannels = [
   'selectSubtitle',
   'selectVideo',
   'getWatchTime',
+  'recordPlayback',
+  'getRecentVideos',
+  'relocateVideoProgress',
+  'findMatchingSubtitle',
   'saveApiKey',
   'getApiKey',
   'install-update',
   'getVideoServerPort',
+  'getVideoHttpUrl',
   'prepareVideo',
+  'releaseVideoCache',
   'cleanupVideoCache',
   'checkFileExists',
   'lookupWord',
@@ -38,10 +44,15 @@ const allowedInvokeChannels = [
   'findHighlight',
   'updateHighlight',
   'deleteHighlight',
+  'extractSentenceAudio',
+  'saveSentence',
+  'getSavedSentences',
+  'readSentenceAudio',
   'getDueHighlights',
   'submitReview',
   'getHighlightsStats',
   'getHighlightsDailyCount',
+  'getDailyLearningStats',
   'getTodayHighlights',
   'getHighlightsByDate',
   // 故事 / TTS
@@ -96,6 +107,7 @@ const HIGH_FREQUENCY_CHANNELS = new Set([
   'updateWatchTime'
 ]);
 const ERROR_CHANNELS = new Set(['error', 'databaseInitError']);
+const SENSITIVE_CHANNELS = new Set(['saveApiKey']);
 const shouldLogChannel = (channel) => isDevMode || !HIGH_FREQUENCY_CHANNELS.has(channel);
 
 // 请求频率限制
@@ -132,13 +144,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
           console.warn(`【Preload】通道被限流: ${channel}`);
           throw new Error(`Rate limit exceeded for channel: ${channel}`);
         }
-        if (shouldLogChannel(channel)) {
-          console.log(`【Preload】调用 invoke 通道: ${channel}`, args);
+        if (channel === 'saveSentence') {
+          console.log('【Preload】调用 invoke 通道: saveSentence');
+        } else if (shouldLogChannel(channel)) {
+          // Never log IPC arguments: legacy payloads may still contain keys,
+          // prompts, subtitle text, or base64 audio.
+          console.log(`【Preload】调用 invoke 通道: ${channel}`);
         }
         const result = await ipcRenderer.invoke(channel, ...args);
         return result;
       } catch (error) {
-        console.error(`【Preload】invoke 调用失败: ${channel}`, error);
+        if (SENSITIVE_CHANNELS.has(channel)) console.error(`【Preload】invoke 调用失败: ${channel}`);
+        else console.error(`【Preload】invoke 调用失败: ${channel}`, error?.code || 'UNKNOWN_ERROR');
         // 确保错误信息被正确传递
         if (error instanceof Error) {
           throw {
@@ -173,11 +190,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
           throw new Error(`Rate limit exceeded for channel: ${channel}`);
         }
         if (shouldLogChannel(channel)) {
-          console.log(`【Preload】发送到 send 通道: ${channel}`, args);
+          console.log(`【Preload】发送到 send 通道: ${channel}`);
         }
         ipcRenderer.send(channel, ...args);
       } catch (error) {
-        console.error(`【Preload】send 发送失败: ${channel}`, error);
+        console.error(`【Preload】send 发送失败: ${channel}`, error?.code || 'UNKNOWN_ERROR');
       }
     } else {
       console.error(`【Preload】阻止发送到未授权的 send 通道: ${channel}`);
@@ -190,9 +207,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       // 使用唯一的包装函数来避免重复注册问题
       const wrappedListener = (event, ...args) => {
         if (ERROR_CHANNELS.has(channel)) {
-          console.error(`【Preload】收到IPC错误消息: ${channel}`, args);
+          console.error(`【Preload】收到IPC错误消息: ${channel}`);
         } else if (shouldLogChannel(channel)) {
-          console.log(`【Preload】收到IPC消息: ${channel}`, args);
+          console.log(`【Preload】收到IPC消息: ${channel}`);
         }
         listener(...args);
       };
@@ -249,34 +266,40 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return ipcRenderer.invoke('getWatchTime', { videoId });
   },
   updateWatchTime: (watchTimeData) => ipcRenderer.send('updateWatchTime', watchTimeData),
+  recordPlayback: (events) => ipcRenderer.invoke('recordPlayback', events),
+  flushPlayback: (events) => ipcRenderer.sendSync('flushPlayback', events),
+  getRecentVideos: () => ipcRenderer.invoke('getRecentVideos'),
+  relocateVideoProgress: (params) => ipcRenderer.invoke('relocateVideoProgress', params),
+  findMatchingSubtitle: (videoPath) => ipcRenderer.invoke('findMatchingSubtitle', videoPath),
 
   // 系统信息
   platform: process.platform,
 
   // AI 请求
-  performAIRequest: (requestData, apiUrl, apiKey) => ipcRenderer.invoke('performAIRequest', { requestData, apiUrl, apiKey }),
-  performAIStream: (requestData, apiUrl, apiKey) => ipcRenderer.invoke('performAIStream', { requestData, apiUrl, apiKey }),
+  performAIRequest: (requestData, apiUrl) => ipcRenderer.invoke('performAIRequest', { requestData, apiUrl }),
+  performAIStream: (requestData, apiUrl) => ipcRenderer.invoke('performAIStream', { requestData, apiUrl }),
   abortAIStream: (requestId) => ipcRenderer.invoke('abortAIStream', { requestId }),
   transcribeVideo: (payload) => ipcRenderer.invoke('transcribeVideo', payload),
   abortTranscribe: (payload) => ipcRenderer.invoke('abortTranscribe', payload),
 
   // 获取本地视频 HTTP 服务端口
   getVideoServerPort: () => ipcRenderer.invoke('getVideoServerPort'),
-  // 生成本地视频 HTTP URL
+  // 主进程校验媒体授权并签发临时令牌；渲染进程不能自行拼绝对路径 URL。
   getVideoHttpUrl: async (videoPath) => {
-    let port = await ipcRenderer.invoke('getVideoServerPort');
-    if (!port) {
+    let url = await ipcRenderer.invoke('getVideoHttpUrl', videoPath);
+    if (!url) {
       await new Promise((r) => setTimeout(r, 800));
-      port = await ipcRenderer.invoke('getVideoServerPort');
+      url = await ipcRenderer.invoke('getVideoHttpUrl', videoPath);
     }
-    if (!port) {
+    if (!url) {
       throw new Error('视频服务端口不可用，无法生成播放地址');
     }
-    return `http://127.0.0.1:${port}/video?path=${encodeURIComponent(videoPath)}`;
+    return url;
   },
 
   // 视频格式预处理：将 mkv/avi 转换为 mp4
   prepareVideo: (filePath) => ipcRenderer.invoke('prepareVideo', filePath),
+  releaseVideoCache: (leaseId) => ipcRenderer.invoke('releaseVideoCache', leaseId),
 
   // 清理视频缓存
   cleanupVideoCache: () => ipcRenderer.invoke('cleanupVideoCache'),
@@ -301,12 +324,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   findHighlight: (params) => ipcRenderer.invoke('findHighlight', params),
   updateHighlight: (params) => ipcRenderer.invoke('updateHighlight', params),
   deleteHighlight: (params) => ipcRenderer.invoke('deleteHighlight', params),
+  extractSentenceAudio: (range) => ipcRenderer.invoke('extractSentenceAudio', range),
+  saveSentence: (clip) => ipcRenderer.invoke('saveSentence', clip),
+  getSavedSentences: () => ipcRenderer.invoke('getSavedSentences'),
+  readSentenceAudio: (params) => ipcRenderer.invoke('readSentenceAudio', params),
   // SRS
   getDueHighlights: (params) => ipcRenderer.invoke('getDueHighlights', params),
   submitReview: (params) => ipcRenderer.invoke('submitReview', params),
   // Stats
   getHighlightsStats: () => ipcRenderer.invoke('getHighlightsStats'),
   getHighlightsDailyCount: (params) => ipcRenderer.invoke('getHighlightsDailyCount', params),
+  getDailyLearningStats: (params) => ipcRenderer.invoke('getDailyLearningStats', params),
   getTodayHighlights: () => ipcRenderer.invoke('getTodayHighlights'),
   getHighlightsByDate: (date) => ipcRenderer.invoke('getHighlightsByDate', { date }),
 

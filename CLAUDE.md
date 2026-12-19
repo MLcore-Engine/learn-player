@@ -82,7 +82,7 @@ State follows: **Reducer → Context/Provider → Custom Hook → Component**.
 - `preload.js` exposes a whitelisted set of IPC channels to the renderer.
 - `src/services/ipcClient.ts` provides typed wrapper methods over `window.electronAPI`. Channel names centralized in `IPC_CHANNELS`.
 - `main/ipc/index.js` contains all handler implementations — video ops, AI proxy, DB queries, file ops, study planning, highlights CRUD/SRS/stats.
-- API keys are encrypted (AES-256-CBC) in electron-store.
+- API keys are encrypted with Electron `safeStorage`; legacy values are migrated and removed only after a verified round trip. The renderer receives configuration status, never the key.
 
 **When adding a new IPC channel**: update all four places: (1) `main/ipc/index.js` handler, (2) `preload.js` whitelist + explicit method, (3) `src/services/ipcClient.ts` method + `IPC_CHANNELS`, (4) `src/types/ipc.ts` `ElectronAPI` interface.
 

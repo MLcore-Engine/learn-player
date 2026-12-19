@@ -2,11 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type Player from 'video.js/dist/types/player';
 import VideoPlayer, { type PlayerReadyInfo } from '../components/VideoPlayer';
 import VideoConversionProgress from '../components/VideoConversionProgress';
-import ListeningControlBar from '../components/ListeningControlBar';
+import RecentVideos from '../components/RecentVideos';
 import { useVideo, useTimeStats as useContextTimeStats } from '../contexts/AppContext';
-import { useElectronIPC } from '../hooks/useElectronIPC';
 import { useSubtitles } from '../contexts/SubtitleContext';
-import { useTimeStats as useTimeStatsHook } from '../hooks/useTimeStats';
 import { findSubtitleAtTime } from '../utils/subtitleTiming';
 import type { SubtitleCue } from '../hooks/useSubtitle';
 
@@ -14,12 +12,13 @@ export interface VideoContainerProps {
   onPlayerReady?: (player: Player, info?: PlayerReadyInfo) => void;
   onSubtitleSelect?: (text: string, startTime: number) => void;
   onSubtitlesChange?: (hasSubtitles: boolean) => void;
+  onSelectVideo: () => void;
 }
 
 /**
  * 视频容器组件 —— 管理视频播放相关的状态和逻辑
  */
-const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubtitleSelect, onSubtitlesChange }) => {
+const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubtitleSelect, onSubtitlesChange, onSelectVideo }) => {
   const {
     videoPath,
     videoRef,
@@ -31,9 +30,7 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
     setPlayer
   } = useVideo();
 
-  const { startWatchTimer, stopWatchTimer } = useContextTimeStats();
-  const { updateWatchTime } = useTimeStatsHook();
-  const { selectVideo } = useElectronIPC();
+  const { registerMedia } = useContextTimeStats();
   const { subtitles } = useSubtitles();
 
   const currentVideoPathRef = useRef<string | null>(videoPath);
@@ -81,6 +78,12 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
 
       setVideoLoaded(false);
       setPlayer(player);
+      const currentPath = currentVideoPathRef.current;
+      const nativeVideo = player.el()?.querySelector('video') ?? videoRef.current;
+      if (nativeVideo) videoRef.current = nativeVideo;
+      const unregister = currentPath && nativeVideo
+        ? registerMedia(nativeVideo, { mediaType: 'video', videoId: currentPath })
+        : undefined;
 
       const p = player as unknown as {
         paused: () => boolean;
@@ -88,23 +91,13 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
       };
 
       const handlePlay = (): void => {
-        console.log('视频播放，开始计时');
         setIsPlaying(true);
-        if (currentVideoPathRef.current) {
-          startWatchTimer(currentVideoPathRef.current, videoRef);
-        }
       };
       const handlePause = (): void => {
-        console.log('视频暂停，停止计时');
         setIsPlaying(false);
-        stopWatchTimer();
-        updateWatchTime();
       };
       const handleEnded = (): void => {
-        console.log('视频结束，停止计时');
         setIsPlaying(false);
-        stopWatchTimer();
-        updateWatchTime();
       };
       const handleLoadedMetadata = (): void => {
         setDuration(p.duration());
@@ -112,6 +105,7 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
       };
       const handleErrorEvent = (): void => {
         setVideoLoaded(false);
+        setIsPlaying(false);
       };
 
       player.on('play', handlePlay);
@@ -121,11 +115,7 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
       player.on('error', handleErrorEvent);
 
       if (!p.paused()) {
-        console.log('视频已在播放，开始计时');
         setIsPlaying(true);
-        if (currentVideoPathRef.current) {
-          startWatchTimer(currentVideoPathRef.current, videoRef);
-        }
       }
 
       if (onPlayerReady) {
@@ -133,15 +123,17 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
       }
 
       return () => {
+        unregister?.();
         player.off('play', handlePlay);
         player.off('pause', handlePause);
         player.off('ended', handleEnded);
         player.off('loadedmetadata', handleLoadedMetadata);
         player.off('error', handleErrorEvent);
-        stopWatchTimer();
+        if (videoRef.current === nativeVideo) videoRef.current = null;
+        setPlayer(null);
       };
     },
-    [setIsPlaying, setDuration, setVideoLoaded, startWatchTimer, stopWatchTimer, updateWatchTime, videoRef, onPlayerReady, setPlayer]
+    [setIsPlaying, setDuration, setVideoLoaded, registerMedia, videoRef, onPlayerReady, setPlayer]
   );
 
   if (!videoPath) {
@@ -167,7 +159,7 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
         >
           <strong>文件 → 打开视频</strong>
           <button
-            onClick={selectVideo}
+            onClick={onSelectVideo}
             style={{
               marginTop: '20px',
               padding: '10px 20px',
@@ -180,8 +172,8 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
           >
             选择视频文件
           </button>
+          <RecentVideos />
         </div>
-        <ListeningControlBar disabled />
       </div>
     );
   }
@@ -210,7 +202,7 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
 
         <VideoConversionProgress
           isVisible={isConverting}
-          onCancel={() => setIsConverting(false)}
+          videoPath={videoPath}
         />
 
         {subtitleText && (
@@ -234,7 +226,6 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
         )}
       </div>
 
-      <ListeningControlBar />
     </div>
   );
 });

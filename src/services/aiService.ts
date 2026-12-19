@@ -363,7 +363,7 @@ export class AIService {
 
       let data: ChatCompletionResponse | undefined;
       if (ipcClient.isAvailable()) {
-        const result = await ipcClient.performAIRequest(requestData, apiUrl, apiKey);
+        const result = await ipcClient.performAIRequest(requestData, apiUrl);
         if (!result.success) {
           throw new Error(result.error || '主进程 AI 请求失败');
         }
@@ -569,7 +569,7 @@ export class AIService {
 
       void (async () => {
         try {
-          const result = await ipcClient.performAIStream(requestData, apiUrl, apiKey);
+          const result = await ipcClient.performAIStream(requestData, apiUrl);
           if (settled) return;
           if (!result || result.success !== true) {
             throw new Error(result?.error || '主进程 AI 流式请求失败');

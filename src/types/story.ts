@@ -17,14 +17,16 @@ export interface StoryRow {
   voice: string | null;
   audio_path: string | null;
   audio_size: number | null;
-  created_at: string;
+  /** UTC timestamp; NULL/empty for legacy rows whose creation time is unknown. */
+  created_at: string | null;
 }
 
 export interface GenerateTTSPayload {
   text: string;
   voice?: string;
   model?: string;
-  apiKey: string;
+  /** 已弃用：凭证由主进程 safeStorage 管理，渲染进程不应传入。 */
+  apiKey?: string;
   format?: 'mp3' | 'wav' | 'flac' | 'opus';
   speed?: number;
   /** Only used by stepaudio-2.5-tts. ≤200 chars guidance string. */

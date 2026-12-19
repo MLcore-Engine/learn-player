@@ -10,7 +10,7 @@ interface ApiKeyCache {
   lastFetch: number;
   cachedResult: {
     status: string;
-    apiKey?: string;
+    hasApiKey: boolean;
     modelUrl?: string;
     configSource: ApiKeyState['configSource'];
   } | null;
@@ -80,10 +80,10 @@ export const useApiKey = (): UseApiKeyResult => {
         setStatus('正在获取...');
 
         const result = (await ipcClient.getApiKey()) as ApiKeyResult | null;
-        console.log('getApiKey result', result);
 
         if (result && result.success) {
-          const newStatus = result.apiKey ? '已设置' : '未设置';
+          const hasApiKey = result.hasApiKey === true;
+          const newStatus = hasApiKey ? (result.warning ? `已设置（${result.warning}）` : '已设置') : '未设置';
           setStatus(newStatus);
           setModelUrl(result.modelUrl || '');
           const source = result.source || { apiKey: 'default', modelUrl: 'default' };
@@ -91,7 +91,7 @@ export const useApiKey = (): UseApiKeyResult => {
 
           cache.cachedResult = {
             status: newStatus,
-            apiKey: result.apiKey,
+            hasApiKey,
             modelUrl: result.modelUrl,
             configSource: source
           };
@@ -100,7 +100,7 @@ export const useApiKey = (): UseApiKeyResult => {
           setStatus(`获取失败: ${result?.error ?? '未知错误'}`);
         }
       } catch (error) {
-        console.error('获取API Key失败:', error);
+        console.error('获取API Key失败:', (error as Error).message);
         const message = (error as Error).message || '';
         if (message.includes('Rate limit exceeded')) {
           setStatus('请求过于频繁，请稍后再试');
@@ -130,7 +130,7 @@ export const useApiKey = (): UseApiKeyResult => {
         return false;
       }
     } catch (error) {
-      console.error('保存设置失败:', error);
+      console.error('保存设置失败:', (error as Error).message);
       alert(`保存错误: ${(error as Error).message}`);
       return false;
     }

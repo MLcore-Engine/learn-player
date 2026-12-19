@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, type MutableRefObject } from 'rea
 import videojs from 'video.js';
 import type Player from 'video.js/dist/types/player';
 import { ipcClient } from '../services/ipcClient';
+import type { PrepareVideoResult } from '../types/ipc';
 
 export interface UseVideoJsPlayerOptions<TInfo = unknown> {
   videoPath: string | null | undefined;
@@ -10,7 +11,7 @@ export interface UseVideoJsPlayerOptions<TInfo = unknown> {
   onTimeUpdateRef: MutableRefObject<((seconds: number) => void) | null | undefined>;
   onPlayerReadyRef: MutableRefObject<((player: Player, info?: TInfo) => (() => void) | void) | null | undefined>;
   getPlayerReadyInfo?: (player: Player) => TInfo;
-  handleVideoConversion: (videoPath: string) => Promise<string>;
+  handleVideoConversion: (videoPath: string) => Promise<PrepareVideoResult>;
 }
 
 export interface UseVideoJsPlayerResult {
@@ -32,16 +33,10 @@ const useVideoJsPlayer = <TInfo = unknown>({
   const videoElementRef = useRef<HTMLVideoElement | null>(null);
   const playerInitializedRef = useRef<boolean>(false);
   const cleanupFunctionRef = useRef<(() => void) | null>(null);
-  const cleanupOnceRef = useRef<boolean>(false);
   const unbindEventsRef = useRef<((player: Player) => void) | null>(null);
   const initTokenRef = useRef<number>(0);
 
   const cleanupPlayer = useCallback((): void => {
-    if (cleanupOnceRef.current) {
-      return;
-    }
-    cleanupOnceRef.current = true;
-
     if (cleanupFunctionRef.current) {
       cleanupFunctionRef.current();
       cleanupFunctionRef.current = null;
@@ -54,11 +49,11 @@ const useVideoJsPlayer = <TInfo = unknown>({
 
     if (playerRef.current) {
       try {
-        const p = playerRef.current as unknown as { pause?: () => void; el_?: HTMLElement; dispose: () => void };
+        const p = playerRef.current as unknown as { pause?: () => void; isDisposed?: () => boolean; dispose: () => void };
         if (p.pause) {
           p.pause();
         }
-        if (p.el_ && p.el_.parentNode) {
+        if (!p.isDisposed?.()) {
           p.dispose();
         }
       } catch (error) {
@@ -68,17 +63,18 @@ const useVideoJsPlayer = <TInfo = unknown>({
       playerInitializedRef.current = false;
     }
 
-    if (videoElementRef.current && containerRef.current) {
+    if (videoElementRef.current) {
       try {
-        if (containerRef.current.contains(videoElementRef.current)) {
+        if (containerRef.current?.contains(videoElementRef.current)) {
           containerRef.current.removeChild(videoElementRef.current);
         }
       } catch (error) {
         console.error('【渲染进程】清理video元素时出错:', error);
       }
+      if (videoRef?.current === videoElementRef.current) videoRef.current = null;
       videoElementRef.current = null;
     }
-  }, [containerRef]);
+  }, [containerRef, videoRef]);
 
   const createVideoElement = useCallback((): HTMLVideoElement | null => {
     if (!containerRef.current) {
@@ -181,7 +177,12 @@ const useVideoJsPlayer = <TInfo = unknown>({
 
     let canceled = false;
     const initToken = ++initTokenRef.current;
-    cleanupOnceRef.current = false;
+    let cacheLeaseId: string | undefined;
+    const releaseCache = () => {
+      const id = cacheLeaseId;
+      cacheLeaseId = undefined;
+      if (id) void ipcClient.releaseVideoCache(id).catch(error => console.warn('释放视频缓存失败:', error));
+    };
 
     const initialize = async () => {
       try {
@@ -206,9 +207,12 @@ const useVideoJsPlayer = <TInfo = unknown>({
         if (canceled || initToken !== initTokenRef.current) return;
 
         console.log('【VideoPlayer】开始视频转换');
-        const finalVideoPath = await handleVideoConversion(videoPath);
-
-        if (canceled || initToken !== initTokenRef.current) return;
+        const prepared = await handleVideoConversion(videoPath);
+        cacheLeaseId = prepared.cacheLeaseId;
+        if (canceled || initToken !== initTokenRef.current) { releaseCache(); return; }
+        const finalVideoPath = prepared.path ?? videoPath;
+        const watchTime = await Promise.resolve().then(() => ipcClient.getWatchTime(videoPath)).catch(() => null);
+        if (canceled || initToken !== initTokenRef.current) { releaseCache(); return; }
 
         const options = {
           autoplay: false,
@@ -228,15 +232,16 @@ const useVideoJsPlayer = <TInfo = unknown>({
 
         await new Promise(r => requestAnimationFrame(() => r(undefined)));
 
-        if (canceled || initToken !== initTokenRef.current) return;
+        if (canceled || initToken !== initTokenRef.current) { releaseCache(); return; }
 
         const player = initVideoJsPlayer(videoEl, options);
 
-        if (canceled || initToken !== initTokenRef.current) return;
+        if (canceled || initToken !== initTokenRef.current) { releaseCache(); return; }
 
         console.log('【VideoPlayer】加载视频URL');
         const videoUrl = await ipcClient.getVideoHttpUrl(finalVideoPath);
-        // 让浏览器/videojs 自动从扩展名/服务器 Content-Type 推断 MIME，
+        if (canceled || initToken !== initTokenRef.current) { releaseCache(); return; }
+        // 优先使用主进程按实际容器返回的 MIME；扩展名仅作旧 IPC 的兜底，
         // 避免给 .mkv/.webm 强行贴 video/mp4 标签导致播不动。
         const ext = (finalVideoPath.split('.').pop() || '').toLowerCase();
         const mimeMap: Record<string, string> = {
@@ -244,10 +249,7 @@ const useVideoJsPlayer = <TInfo = unknown>({
           mkv: 'video/x-matroska', webm: 'video/webm', ts: 'video/mp2t',
           avi: 'video/x-msvideo', flv: 'video/x-flv', wmv: 'video/x-ms-wmv'
         };
-        const mime = mimeMap[ext] || 'video/mp4';
-        (player as unknown as { src: (arg: { src: string; type: string }) => void }).src({ src: videoUrl, type: mime });
-        (player as unknown as { play: () => Promise<void> }).play().catch(e => console.error('播放失败:', e));
-
+        const mime = prepared.mimeType || mimeMap[ext] || 'video/mp4';
         if (onPlayerReadyRef.current && !canceled) {
           const info = getPlayerReadyInfo ? getPlayerReadyInfo(player) : undefined;
           const cleanup = onPlayerReadyRef.current(player, info);
@@ -256,11 +258,26 @@ const useVideoJsPlayer = <TInfo = unknown>({
           }
         }
 
+        // Restore the original video's last position only after metadata is
+        // available, before playback (and thus watch-time tracking) begins.
+        player.one('loadedmetadata', () => {
+          if (canceled || initToken !== initTokenRef.current) return;
+          const last = watchTime?.lastPosition ?? 0;
+          const duration = player.duration() ?? 0;
+          if (Number.isFinite(last) && last > 0 && Number.isFinite(duration) && last < duration - 0.5) {
+            player.currentTime(last);
+          }
+          player.play()?.catch(error => console.warn('播放失败:', error));
+        });
+        player.src({ src: videoUrl, type: mime });
+
         console.log('【VideoPlayer】播放器初始化完成');
       } catch (err) {
-        if (!canceled) {
+        if (!canceled && initToken === initTokenRef.current) {
+          cleanupPlayer();
           console.error('初始化播放器出错:', err);
         }
+        releaseCache();
       }
     };
 
@@ -271,6 +288,7 @@ const useVideoJsPlayer = <TInfo = unknown>({
       console.log('【VideoPlayer】清理useLayoutEffect');
       canceled = true;
       cleanupPlayer();
+      releaseCache();
     };
   }, [videoPath, createVideoElement, handleVideoConversion, initVideoJsPlayer, cleanupPlayer, onPlayerReadyRef, getPlayerReadyInfo]);
 

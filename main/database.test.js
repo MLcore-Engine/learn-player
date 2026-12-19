@@ -2,6 +2,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { initializeDatabase, SCHEMA_VERSION } = require('./database');
+const { saveSentence, getSavedSentences, readSentenceAudio } = require('./sentenceAudio');
+const { submitReview, getDueHighlights, getHighlightsStats } = require('./review');
 
 /**
  * better-sqlite3 is a native module. It is compiled for Electron when the app is
@@ -80,7 +82,77 @@ d('database initialization', () => {
     initializeDatabase(db);
     const columns = db.prepare('PRAGMA table_info(stories)').all().map(row => row.name);
     expect(columns).toContain('chat_model');
-    expect(db.prepare('SELECT body_en FROM stories WHERE id=1').get().body_en).toBe('old story');
+    expect(db.prepare('SELECT body_en, created_at FROM stories WHERE id=1').get())
+      .toEqual({ body_en: 'old story', created_at: null });
+  });
+
+  it('stores sentence audio across restarts and keeps it separate from later highlight queries', () => {
+    initializeDatabase(db);
+    db.prepare("INSERT INTO highlights(id, video_path, original_text, explanation, query_count) VALUES('h1', '/movie.mp4', 'Hello.', 'existing explanation', 4)").run();
+    const audio = Buffer.alloc(512, 42).toString('base64');
+    const sentence = saveSentence(db, { videoPath: '/movie.mp4', start: 2, end: 4, text: 'Hello.', audioBase64: audio });
+    expect(sentence.id).toBe('h1');
+    db.prepare('UPDATE highlights SET start_time = 30 WHERE id = ?').run('h1');
+    db.close();
+
+    db = new (require('better-sqlite3'))(dbPath);
+    initializeDatabase(db);
+    expect(getSavedSentences(db)).toEqual([sentence]);
+    expect(readSentenceAudio(db, 'h1')).toBe(audio);
+    expect(db.prepare('SELECT explanation, query_count FROM highlights WHERE id = ?').get('h1')).toEqual({ explanation: 'existing explanation', query_count: 4 });
+    db.prepare('DELETE FROM highlights WHERE id = ?').run('h1');
+    expect(getSavedSentences(db)).toEqual([]);
+  });
+
+  it('keeps repeated text in separate clips and updates only the selected recording and its own schedule', () => {
+    initializeDatabase(db);
+    const audio1 = Buffer.alloc(512, 1).toString('base64');
+    const audio2 = Buffer.alloc(512, 2).toString('base64');
+    const text = 'I see.';
+    const a = saveSentence(db, { videoPath: '/movie.mp4', start: 1, end: 3, text, audioBase64: audio1 });
+    const b = saveSentence(db, { videoPath: '/movie.mp4', start: 20, end: 22, text, audioBase64: audio2 });
+    expect(a.id).not.toBe(b.id);
+    expect(getSavedSentences(db)).toHaveLength(2);
+    expect(getDueHighlights(db).map(card => card.id).sort()).toEqual([a.id, b.id].sort());
+    expect(getHighlightsStats(db).dueHighlights).toBe(2);
+    expect(submitReview(db, a.id, 2).success).toBe(true);
+    expect(getDueHighlights(db).map(card => card.id)).toEqual([b.id]);
+    const before = db.prepare('SELECT repetitions, next_review FROM clips WHERE id = ?').get(a.id);
+    const updatedAudio = Buffer.alloc(512, 3).toString('base64');
+    const updated = saveSentence(db, { id: a.id, videoPath: a.videoPath, start: 1, end: 3.5, text, audioBase64: updatedAudio });
+    expect(updated.id).toBe(a.id);
+    expect(readSentenceAudio(db, a.id)).toBe(updatedAudio);
+    expect(readSentenceAudio(db, b.id)).toBe(audio2);
+    expect(db.prepare('SELECT repetitions, next_review FROM clips WHERE id = ?').get(a.id)).toEqual(before);
+    expect(db.prepare('SELECT repetitions FROM clips WHERE id = ?').get(b.id).repetitions).toBe(0);
+    expect(db.prepare('SELECT clip_id FROM review_logs').all()).toEqual([{ clip_id: a.id }]);
+  });
+
+  it('maps legacy sentence audio and its schedule into an independent clip once', () => {
+    initializeDatabase(db);
+    db.pragma('user_version = 2');
+    db.prepare(`INSERT INTO highlights (id, video_path, original_text, status, ease, interval, repetitions, next_review, last_review)
+      VALUES ('legacy', '/movie.mp4', 'Old sentence.', 'reviewed', 2.3, 6, 2, '2099-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`).run();
+    const audio = Buffer.alloc(512, 7);
+    db.prepare('INSERT INTO sentence_audio (highlight_id, start_time, end_time, audio, saved_at) VALUES (?, ?, ?, ?, ?)')
+      .run('legacy', 5, 7, audio, '2026-01-01T00:00:00.000Z');
+    initializeDatabase(db);
+    initializeDatabase(db);
+    expect(getSavedSentences(db)).toHaveLength(1);
+    expect(readSentenceAudio(db, 'legacy')).toBe(audio.toString('base64'));
+    expect(db.prepare('SELECT status, ease, interval, repetitions, next_review FROM clips WHERE id = ?').get('legacy'))
+      .toEqual({ status: 'reviewed', ease: 2.3, interval: 6, repetitions: 2, next_review: '2099-01-01T00:00:00.000Z' });
+    expect(db.prepare('SELECT clip_id, source FROM review_logs').all()).toEqual([{ clip_id: 'legacy', source: 'legacy' }]);
+  });
+
+  it('rolls back scheduling if the review log cannot be saved', () => {
+    initializeDatabase(db);
+    db.prepare("INSERT INTO highlights(id, video_path, original_text) VALUES('a', '/movie.mp4', 'hello')").run();
+    db.exec("CREATE TRIGGER fail_review BEFORE INSERT ON review_logs BEGIN SELECT RAISE(ABORT, 'log failure'); END");
+    expect(() => submitReview(db, 'a', 2)).toThrow('log failure');
+    expect(db.prepare('SELECT repetitions, next_review, last_review FROM highlights WHERE id = ?').get('a'))
+      .toEqual({ repetitions: 0, next_review: null, last_review: null });
+    expect(getDueHighlights(db).map(card => card.id)).toEqual(['a']);
   });
 
   it('falls back to DELETE mode and logs when WAL fails', () => {

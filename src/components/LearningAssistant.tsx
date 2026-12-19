@@ -4,6 +4,27 @@ import { ContentCopy, ArrowBack } from '@mui/icons-material';
 
 const clean = (raw: string): string => raw.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 
+/** Model output is always text. Only explicit Markdown markers become React nodes. */
+const renderInline = (text: string, keyPrefix: string): React.ReactNode[] => {
+  const nodes: React.ReactNode[] = [];
+  const pattern = /(\*\*[\s\S]+?\*\*|`[^`\n]+`)/g;
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > cursor) nodes.push(text.slice(cursor, match.index));
+    const token = match[0];
+    const key = `${keyPrefix}-${match.index}`;
+    if (token.startsWith('**')) {
+      nodes.push(<strong key={key}>{renderInline(token.slice(2, -2), key)}</strong>);
+    } else {
+      nodes.push(<code key={key}>{token.slice(1, -1)}</code>);
+    }
+    cursor = match.index + token.length;
+  }
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return nodes;
+};
+
 export interface LearningAssistantProps {
   explanation: string;
   selectedText: string;
@@ -66,13 +87,9 @@ const LearningAssistant = React.memo<LearningAssistantProps>(
                       fontSize: '0.95rem'
                     }
                   }}
-                  dangerouslySetInnerHTML={{
-                    __html: part
-                      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-                      .replace(/`(.+?)`/g, '<code>$1</code>')
-                      .replace(/\n/g, '<br/>')
-                  }}
-                />
+                >
+                  {renderInline(part, `part-${index}`)}
+                </Typography>
               </Box>
             );
           })}

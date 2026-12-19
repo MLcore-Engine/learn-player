@@ -19,7 +19,8 @@ jest.mock('./aiConfigService', () => ({
 
 import { ipcClient } from './ipcClient';
 import { resolveAiConfig } from './aiConfigService';
-import { generateStoryText } from './storyService';
+import { generateStoryText, formatStoryCreatedDate } from './storyService';
+import { formatLocalDate } from '../utils/localDate';
 import type { GenerateStoryTextOptions } from './storyService';
 
 type StreamListener = (...args: unknown[]) => void;
@@ -47,6 +48,22 @@ const storyJson = JSON.stringify({
   title: 'A glimpse of spring',
   body_en: 'I glimpsed a **detailed** garden.',
   body_zh: '我瞥见一座精致的花园。'
+});
+
+describe('story creation date formatting', () => {
+  it('parses SQLite UTC timestamps before formatting the local calendar date', () => {
+    const utc = new Date(Date.UTC(2026, 11, 19, 16, 30, 0));
+    expect(formatStoryCreatedDate('2026-12-19 16:30:00')).toBe(formatLocalDate(utc));
+    expect(formatStoryCreatedDate('2026-12-19T16:30:00.000Z')).toBe(formatLocalDate(utc));
+  });
+
+  it('keeps date-only legacy values and labels missing or invalid times as unknown', () => {
+    expect(formatStoryCreatedDate('2026-12-19')).toBe('2026-12-19');
+    expect(formatStoryCreatedDate(null)).toBe('日期未知');
+    expect(formatStoryCreatedDate('')).toBe('日期未知');
+    expect(formatStoryCreatedDate('not-a-date')).toBe('日期未知');
+    expect(formatStoryCreatedDate('2026-02-30')).toBe('日期未知');
+  });
 });
 
 describe('storyService structured streaming output', () => {

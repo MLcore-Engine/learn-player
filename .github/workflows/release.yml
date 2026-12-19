@@ -29,9 +29,10 @@ jobs:
             artifact_paths: |
               dist/*.dmg
               dist/*.zip
+              dist/*.blockmap
               dist/latest*.yml
-          # Intel Mac：GitHub 唯一的 Intel macOS Runner
-          - os: macos-13
+          # Intel Mac：使用当前受支持的 Intel Runner。
+          - os: macos-15-intel
             target: mac
             arch_arg: '--x64'
             artifact_name: macos-x64
@@ -39,14 +40,16 @@ jobs:
             artifact_paths: |
               dist/*.dmg
               dist/*.zip
+              dist/*.blockmap
               dist/latest*.yml
           - os: windows-latest
             target: win
-            arch_arg: ''
+            arch_arg: '--x64'
             artifact_name: windows-x64
             label: 'Windows x64'
             artifact_paths: |
               dist/*.exe
+              dist/*.blockmap
               dist/latest*.yml
     runs-on: ${{ matrix.os }}
     steps:
@@ -106,43 +109,28 @@ jobs:
       - name: List artifacts
         run: find artifacts -type f -printf '%p  %s bytes\n'
 
+      - name: Setup Node.js for update metadata
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Merge macOS update metadata
+        run: |
+          npm ci --ignore-scripts
+          node scripts/merge-mac-update-metadata.js artifacts
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          generate_release_notes: true
+          name: LEP ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          body_path: RELEASE_NOTES.md
           files: |
             artifacts/**/*.dmg
             artifacts/**/*.exe
             artifacts/**/*.zip
-            artifacts/**/latest*.yml
-          body: |
-            ## 📦 下载
-
-            - **macOS (Apple Silicon / M1/M2/M3/M4)**: `LEP-*-arm64.dmg`
-            - **macOS (Intel)**: `LEP-*-x64.dmg`
-            - **Windows 10/11 (x64)**: `LEP-Setup-*.exe`
-
-            ## ⚠️ 首次安装提示
-
-            ### macOS：提示"已损坏，无法打开"
-            macOS Gatekeeper 对未签名应用的默认拦截，**App 没坏**。打开「终端」运行一行命令即可绕过：
-
-            ```bash
-            xattr -cr /Applications/LEP.app
-            ```
-
-            然后正常双击启动。
-
-            ### Windows：弹"Windows 已保护你的电脑"
-            微软 SmartScreen 对未签名安装包的默认拦截。在弹窗里点：
-
-            1. **更多信息**
-            2. **仍要运行**
-
-            之后正常完成安装。
-
-            ## 🔑 配置 API Key
-
-            首次启动后，在应用内的「API Key 设置」里粘贴你的 [StepFun API Key](https://platform.stepfun.com/)。
+            artifacts/**/*.blockmap
+            artifacts/latest-mac.yml
+            artifacts/windows-x64/latest*.yml
+          fail_on_unmatched_files: true

@@ -5,118 +5,35 @@ const os = require('os');
 const path = require('path');
 const { parseSync } = require('subtitle');
 const { extractFrame, cleanupTempFile } = require('../videoFrameExtractor');
-const { ffmpeg } = require('../media/ffmpeg');
 const { getVideoServerPort, startVideoServer } = require('../services/videoServer');
-const { calculateSM2, nextReviewStatus } = require('../srs');
-const { buildVideoCacheKey } = require('../videoCache');
-const { probeMedia } = require('../mediaProbe');
+const review = require('../review');
+const learningTime = require('../learningTime');
+const { getDailyLearningStats } = require('../dailyLearningStats');
+const { buildVideoCacheKey, createVideoCacheManager } = require('../videoCache');
+const { createMediaProbeCache } = require('../mediaProbe');
+const { decideVideoStrategy: decideVideoStrategyFromProbe } = require('../media/videoStrategy');
+const { getFfmpegCapabilities } = require('../media/ffmpegCapabilities');
+const { transcodeVideo } = require('../media/videoTranscoder');
 const { transcribeVideo, deriveAsrEndpoint } = require('../asr');
+const { extractSentenceAudio, saveSentence, getSavedSentences, readSentenceAudio } = require('../sentenceAudio');
+const { saveStudyPlan, getCurrentStudyPlan, updatePlanProgress } = require('../studyPlanStore');
+const { resolveAiConfig, getApiKeyStatus, saveApiKey, redactSecret } = require('../services/credentialStore');
+const { isTrustedIpc } = require('../services/ipcSecurity');
+const {
+  authorizeMediaPath,
+  isMediaPathAuthorized,
+  isMediaPathAuthorizedSync,
+  issueMediaToken,
+  registerGeneratedAudioFile,
+  resolveGeneratedAudioFile,
+  deleteControlledAudioFile,
+  resolveAllowedAudioFile,
+  readAllowedAudioFile
+} = require('../services/mediaAccess');
 
-const algorithm = 'aes-256-cbc';
-const encryptionSecret = crypto.createHash('sha256').update('lep-very-secret-key-replace-me').digest('base64').substring(0, 32);
-// IV 必须是 16 字节
-const iv = Buffer.from('lepinitialvector', 'utf8'); // 固定 IV 也是不推荐的，但简化了演示
-const DEFAULT_AI_MODEL_URL = 'https://api.stepfun.com/v1/chat/completions';
-const LEGACY_AI_MODEL_URLS = new Set([
-  'https://open.bigmodel.cn/api/paas/v4/chat/completions'
-]);
 const AI_STREAM_IDLE_TIMEOUT_MS = 120000;
 const AI_STREAM_ERROR_BODY_IDLE_TIMEOUT_MS = 15000;
 const AI_STREAM_ERROR_BODY_MAX_CHARS = 4096;
-
-// 加密函数
-function encrypt(text) {
-  try {
-    const cipher = crypto.createCipheriv(algorithm, Buffer.from(encryptionSecret), iv);
-    let encrypted = cipher.update(text, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-    return encrypted;
-  } catch (error) {
-    console.error('加密失败:', error);
-    return null;
-  }
-}
-
-// 解密函数
-function decrypt(encryptedHex) {
-  try {
-    const decipher = crypto.createDecipheriv(algorithm, Buffer.from(encryptionSecret), iv);
-    let decrypted = decipher.update(encryptedHex, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
-  } catch (error) {
-    console.error('解密失败:', error);
-    return null;
-  }
-}
-
-function getEnvValue(keys) {
-  for (const key of keys) {
-    const value = process.env[key];
-    if (typeof value === 'string' && value.trim()) {
-      return value.trim();
-    }
-  }
-  return '';
-}
-
-function normalizeModelUrl(rawUrl) {
-  const url = typeof rawUrl === 'string' ? rawUrl.trim() : '';
-  if (!url) return '';
-
-  if (LEGACY_AI_MODEL_URLS.has(url)) {
-    return DEFAULT_AI_MODEL_URL;
-  }
-
-  try {
-    const parsed = new URL(url);
-    if (/(^|\.)bigmodel\.cn$/.test(parsed.hostname)) {
-      return DEFAULT_AI_MODEL_URL;
-    }
-  } catch (_) {}
-
-  return url;
-}
-
-function resolveAiConfig(store) {
-  const encryptedApiKey = store.get('encryptedApiKey');
-  let storedApiKey = null;
-  if (encryptedApiKey) {
-    const decryptedApiKey = decrypt(encryptedApiKey);
-    if (decryptedApiKey !== null) {
-      storedApiKey = decryptedApiKey;
-    } else {
-      console.error('【主进程】解密 API Key 失败');
-      store.delete('encryptedApiKey');
-    }
-  }
-
-  const storedModelUrlRaw = store.get('modelUrl');
-  const storedModelUrl = normalizeModelUrl(storedModelUrlRaw);
-  if (typeof storedModelUrlRaw === 'string' && storedModelUrlRaw.trim() && storedModelUrl !== storedModelUrlRaw.trim()) {
-    store.set('modelUrl', storedModelUrl);
-    console.warn('【主进程】检测到旧模型 URL，已自动迁移到 StepFun 默认地址');
-  }
-  const envApiKey = getEnvValue(['AI_API_KEY', 'STEP_API_KEY', 'REACT_APP_STEP_API_KEY']);
-  const envModelUrl = normalizeModelUrl(getEnvValue(['AI_MODEL_URL', 'STEP_API_URL', 'REACT_APP_STEP_API_URL']));
-
-  const apiKeySource = storedApiKey ? 'store' : envApiKey ? 'env' : 'default';
-  const modelUrlSource = storedModelUrl ? 'store' : envModelUrl ? 'env' : 'default';
-
-  if (apiKeySource === 'env' || modelUrlSource === 'env') {
-    console.warn('【主进程】正在使用环境变量中的 AI 配置，请在设置中保存以避免生产环境误用');
-  }
-
-  return {
-    apiKey: storedApiKey || envApiKey || null,
-    modelUrl: storedModelUrl || envModelUrl || DEFAULT_AI_MODEL_URL,
-    source: {
-      apiKey: apiKeySource,
-      modelUrl: modelUrlSource
-    }
-  };
-}
-
 // 缓存管理配置
 const activeTranscodes = new Map();
 
@@ -126,44 +43,41 @@ const CACHE_CONFIG = {
   tmpDir: path.join(os.tmpdir(), 'converted-videos')
 };
 
-// 缓存管理函数
+const videoCache = createVideoCacheManager({ directory: CACHE_CONFIG.tmpDir, maxSize: CACHE_CONFIG.maxSize });
+const mediaProbeCache = createMediaProbeCache();
+const cacheLeases = new Map();
+const leaseSenders = new WeakSet();
+
 async function cleanupCache() {
-  try {
-    if (!fs.existsSync(CACHE_CONFIG.tmpDir)) return;
+  try { await videoCache.cleanup(); }
+  catch (error) { console.error('清理缓存失败:', error.message); }
+}
 
-    const files = await fs.promises.readdir(CACHE_CONFIG.tmpDir);
-    let totalSize = 0;
-    const fileStats = [];
+function releaseCacheLease(id, sender) {
+  const lease = cacheLeases.get(id);
+  if (!lease || lease.sender !== sender) return;
+  cacheLeases.delete(id);
+  videoCache.release(lease.path);
+}
 
-    // 获取所有文件信息
-    for (const file of files) {
-      const filePath = path.join(CACHE_CONFIG.tmpDir, file);
-      // Never delete an in-progress transcode.
-      if (file.endsWith('.part')) continue;
-      const stats = await fs.promises.stat(filePath);
-      totalSize += stats.size;
-      fileStats.push({
-        path: filePath,
-        size: stats.size,
-        mtime: stats.mtime
-      });
-    }
-
-    // 如果总大小超过限制，按最后修改时间排序并删除最旧的文件
-    if (totalSize > CACHE_CONFIG.maxSize) {
-      fileStats.sort((a, b) => a.mtime - b.mtime);
-      let currentSize = totalSize;
-
-      for (const file of fileStats) {
-        if (currentSize <= CACHE_CONFIG.maxSize) break;
-        await fs.promises.unlink(file.path);
-        currentSize -= file.size;
-        console.log(`清理缓存文件: ${file.path}`);
-      }
-    }
-  } catch (error) {
-    console.error('清理缓存失败:', error);
+async function holdCacheLease(filePath, sender) {
+  await videoCache.retain(filePath);
+  if (sender?.isDestroyed?.()) {
+    videoCache.release(filePath);
+    throw new Error('播放器已关闭');
   }
+  const id = crypto.randomUUID();
+  cacheLeases.set(id, { path: filePath, sender });
+  if (sender?.once && !leaseSenders.has(sender)) {
+    leaseSenders.add(sender);
+    sender.once('destroyed', () => {
+      for (const [leaseId, lease] of cacheLeases) {
+        if (lease.sender === sender) releaseCacheLease(leaseId, sender);
+      }
+      void cleanupCache();
+    });
+  }
+  return id;
 }
 
 // 添加字典文件路径
@@ -273,66 +187,36 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   const activeTranscriptions = new Map();
 
   // 定期清理缓存
-  setInterval(cleanupCache, CACHE_CONFIG.cleanupInterval);
+  setInterval(cleanupCache, CACHE_CONFIG.cleanupInterval).unref?.();
 
   ipcMain.handle('saveApiKey', (event, payload) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     console.log('【主进程】收到 saveApiKey 请求');
     try {
-      const { apiKey, modelUrl } = typeof payload === 'string' ? { apiKey: payload } : (payload || {});
-      // 保存 Model URL（支持清空重置）
-      if (typeof modelUrl === 'string') {
-        const normalizedModelUrl = normalizeModelUrl(modelUrl);
-        if (normalizedModelUrl) {
-          store.set('modelUrl', normalizedModelUrl);
-          console.log('【主进程】Model URL 已保存');
-        } else {
-          store.delete('modelUrl');
-          console.log('【主进程】Model URL 已清除，将回退到默认值');
-        }
-      }
-
-      // 处理 API Key
-      if (!apiKey) {
-        console.log('【主进程】API Key 为空，清除存储');
-        store.delete('encryptedApiKey');
-        return { success: true, message: 'API Key 已清除' };
-      }
-
-      const encryptedApiKey = encrypt(apiKey);
-      if (encryptedApiKey) {
-        store.set('encryptedApiKey', encryptedApiKey);
-        console.log('【主进程】加密后的 API Key 已保存');
-        return { success: true };
-      } else {
-        console.error('【主进程】加密 API Key 失败');
-        return { success: false, error: '加密失败' };
-      }
+      return saveApiKey(store, payload);
     } catch (error) {
-      console.error('【主进程】保存 API Key 时出错:', error);
-      return { success: false, error: error.message };
+      const suppliedKey = typeof payload === 'string' ? payload : payload?.apiKey;
+      const message = redactSecret(error.message, suppliedKey);
+      console.error('【主进程】安全保存 API Key 失败:', message);
+      return { success: false, error: message };
     }
   });
 
-  // 获取 API Key
+  // 只返回配置状态；主进程保留明文凭证，渲染进程不再接收 API Key。
   ipcMain.handle('getApiKey', (event) => {
-    console.log('【主进程】收到 getApiKey 请求');
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     try {
-      const resolved = resolveAiConfig(store);
-      if (resolved.apiKey) {
-        console.log('【主进程】成功返回 API Key');
-      } else {
-        console.log('【主进程】未找到可用的 API Key');
-      }
-      return { success: true, apiKey: resolved.apiKey, modelUrl: resolved.modelUrl, source: resolved.source };
+      return getApiKeyStatus(store);
     } catch (error) {
-      console.error('【主进程】获取 API Key 时出错:', error);
+      console.error('【主进程】读取 API Key 配置失败:', error.message);
       return { success: false, error: error.message };
     }
   });
 
   // IPC: 获取视频服务器端口
   // 服务未就绪时返回 null，让渲染进程稍后重试。
-  ipcMain.handle('getVideoServerPort', () => {
+  ipcMain.handle('getVideoServerPort', (event) => {
+    if (!isTrustedIpc(event, getMainWindow())) return null;
     const port = getVideoServerPort();
     if (!port) {
       startVideoServer();
@@ -341,8 +225,23 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     return port;
   });
 
+  ipcMain.handle('getVideoHttpUrl', async (event, videoPath) => {
+    if (!isTrustedIpc(event, getMainWindow())) throw new Error('不受信任的 IPC 来源');
+    if (!await isMediaPathAuthorized(videoPath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+      throw new Error('视频未授权，请重新选择或从最近播放打开');
+    }
+    const port = getVideoServerPort();
+    if (!port) {
+      startVideoServer();
+      return null;
+    }
+    const token = await issueMediaToken(videoPath, event.sender);
+    return `http://127.0.0.1:${port}/video?token=${encodeURIComponent(token)}`;
+  });
+
   // 选择视频文件
   ipcMain.handle('selectVideo', async (event) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     console.log('【主进程】收到selectVideo请求');
     try {
       const result = await dialog.showOpenDialog(getMainWindow(), {
@@ -357,6 +256,11 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
       if (!result.canceled && result.filePaths.length > 0) {
         const videoPath = result.filePaths[0];
+        try {
+          await authorizeMediaPath(videoPath, event.sender);
+        } catch (error) {
+          return { success: false, error: `所选视频不可播放: ${error.message}` };
+        }
         store.set('lastVideoDir', path.dirname(videoPath));
         const videoName = path.basename(videoPath);
         const subtitlePath = null; // 不再自动查找字幕，手动加载
@@ -409,13 +313,14 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   });
 
   // 加载字幕文件
-  ipcMain.on('loadSubtitle', (event, { subtitlePath }) => {
+  ipcMain.on('loadSubtitle', (event, { subtitlePath, videoPath }) => {
     console.log('【主进程】收到 loadSubtitle 请求，手动加载字幕:', subtitlePath);
     const mainWindow = getMainWindow();
     if (!subtitlePath || !fs.existsSync(subtitlePath)) {
       console.log('【主进程】无效的字幕路径:', subtitlePath);
       mainWindow.webContents.send('subtitleLoaded', {
         success: false,
+        videoPath,
         error: '请手动选择有效的字幕文件'
       });
       return;
@@ -428,6 +333,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       if (ext === '.ass' || ext === '.ssa') {
         mainWindow.webContents.send('subtitleLoaded', {
           success: false,
+          videoPath,
           error: '暂不支持 ASS/SSA 字幕，请先转换为 SRT 或 VTT 格式'
         });
         return;
@@ -441,12 +347,14 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       );
       mainWindow.webContents.send('subtitleLoaded', {
         success: true,
+        videoPath,
         subtitles
       });
     } catch (error) {
       console.error(`【主进程】解析字幕文件失败: ${subtitlePath}`, error);
       mainWindow.webContents.send('subtitleLoaded', {
         success: false,
+        videoPath,
         error: `解析字幕失败: ${error.message}`
       });
     }
@@ -454,7 +362,12 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
   // 更新时长统计
   ipcMain.on('updateWatchTime', (event, payload) => {
+    if (!isTrustedIpc(event, getMainWindow())) return;
     const { videoId, deltaSeconds, totalTime, sessionTime, currentPosition } = payload || {};
+    if (videoId && !isMediaPathAuthorizedSync(videoId, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+      getMainWindow()?.webContents?.send('watchTimeUpdated', { success: false, error: '视频未授权' });
+      return;
+    }
     console.log('【主进程】收到updateWatchTime请求:', { videoId, deltaSeconds, totalTime, sessionTime, currentPosition });
     const db = getDb();
     const mainWindow = getMainWindow();
@@ -468,7 +381,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       // 使用事务确保数据一致性
       db.transaction(() => {
         const now = new Date().toISOString();
-        const today = now.slice(0, 10);
+        const today = learningTime.localDateKey();
 
         // 确保 global_usage 行存在
         let gu = db.prepare('SELECT total_time FROM global_usage WHERE id = 1').get();
@@ -521,7 +434,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
       // 发送成功响应（返回当前库内值）
       try {
-        const today = new Date().toISOString().slice(0, 10);
+        const today = learningTime.localDateKey();
         const gu2 = db.prepare('SELECT total_time FROM global_usage WHERE id = 1').get();
         const du2 = db.prepare('SELECT session_time FROM daily_usage WHERE date = ?').get(today);
         mainWindow.webContents.send('watchTimeUpdated', {
@@ -544,23 +457,63 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
   // 获取视频的观看时长记录
   ipcMain.handle('getWatchTime', (event, { videoId }) => {
-    console.log('【主进程】收到getWatchTime请求:', { videoId });
     const db = getDb();
     if (!db) return { totalTime: 0, sessionTime: 0, lastPosition: 0 };
+    return learningTime.getWatchTime(db, videoId);
+  });
 
-    const today = new Date().toISOString().slice(0, 10);
-    // 全局累计
-    const gu = db.prepare('SELECT total_time FROM global_usage WHERE id = 1').get();
-    const totalTime = gu ? gu.total_time : 0;
-    // 当日会话
-    const du = db.prepare('SELECT session_time FROM daily_usage WHERE date = ?').get(today);
-    const sessionTime = du ? du.session_time : 0;
-    // 视频进度
-    const vp = db.prepare('SELECT last_position FROM video_progress WHERE video_id = ?').get(videoId);
-    const lastPosition = vp ? vp.last_position : 0;
+  const recordPlayback = (events, sender) => {
+    try {
+      if (!state.db) throw new Error('数据库未初始化');
+      if (!Array.isArray(events)) throw new Error('无效的播放计时记录');
+      for (const event of events) {
+        if (event?.mediaType === 'video' && event.videoId
+          && !isMediaPathAuthorizedSync(event.videoId, sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+          throw new Error('视频未授权');
+        }
+      }
+      return { success: true, ...learningTime.recordPlayback(state.db, events) };
+    } catch (error) {
+      console.error('学习计时保存失败:', error.message);
+      return { success: false, error: error.message };
+    }
+  };
+  ipcMain.handle('recordPlayback', (event, events) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
+    return recordPlayback(events, event.sender);
+  });
+  // Window teardown uses a synchronous local SQLite flush, so outstanding
+  // playback seconds survive even if the renderer exits immediately.
+  ipcMain.on('flushPlayback', (event, events) => {
+    event.returnValue = isTrustedIpc(event, getMainWindow()) ? recordPlayback(events, event.sender) : { success: false, error: '不受信任的 IPC 来源' };
+  });
 
-    console.log('【主进程】返回观看时长:', { totalTime, sessionTime, lastPosition });
-    return { totalTime, sessionTime, lastPosition };
+  ipcMain.handle('getRecentVideos', async (event) => {
+    if (!isTrustedIpc(event, getMainWindow()) || !state.db) return [];
+    const records = learningTime.getRecentVideos(state.db);
+    return Promise.all(records.map(async record => ({
+      ...record,
+      exists: await fs.promises.stat(record.path).then(stat => stat.isFile()).catch(() => false)
+    })));
+  });
+
+  ipcMain.handle('relocateVideoProgress', (event, { oldPath, newPath } = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
+    try {
+      if (!state.db) throw new Error('数据库未初始化');
+      if (!isMediaPathAuthorizedSync(newPath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+        throw new Error('新视频必须由用户重新选择');
+      }
+      return { success: true, lastPosition: learningTime.relocateVideoProgress(state.db, oldPath, newPath) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('findMatchingSubtitle', (event, videoPath) => {
+    if (!isTrustedIpc(event, getMainWindow())
+      || !isMediaPathAuthorizedSync(videoPath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) return null;
+    return learningTime.findMatchingSubtitle(videoPath);
   });
 
   // [post-ts-migration cleanup] 已删除：saveLearningRecord / getLearningRecords /
@@ -577,6 +530,10 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
   // 新增: 处理提取视频帧请求
   ipcMain.handle('extract-frame', async (event, { videoPath, timestamp }) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
+    if (!await isMediaPathAuthorized(videoPath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+      return { success: false, error: '视频未授权，请重新选择' };
+    }
     console.log(`【主进程】收到 extract-frame 请求: ${videoPath} @ ${timestamp}s`);
     try {
       const framePath = await extractFrame(videoPath, timestamp);
@@ -600,32 +557,51 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     autoUpdater.quitAndInstall();
   });
 
+  const resolveAiRequestUrl = (resolved, requestData) => {
+    // Preserve the existing custom OCR endpoint without allowing a renderer to
+    // send the main-process credential to an arbitrary host.
+    if (requestData?.task === 'subtitle_ocr' && requestData?.mode === 'ocr') {
+      try { return new URL('/api/vision-ocr', resolved.modelUrl).toString(); } catch (_) {}
+    }
+    return resolved.modelUrl;
+  };
+
   // IPC：在主进程中发起 AI 请求，避免渲染进程 CORS 限制
-  ipcMain.handle('performAIRequest', async (event, { requestData, apiUrl, apiKey }) => {
+  ipcMain.handle('performAIRequest', async (event, { requestData } = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
+    let resolved = null;
     try {
+      resolved = resolveAiConfig(store);
+      if (!resolved.apiKey) return { success: false, error: '缺少 API Key，请先在设置中配置 StepFun API Key' };
       const response = await axios.post(
-        apiUrl,
+        resolveAiRequestUrl(resolved, requestData),
         requestData,
         {
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`
+            Authorization: `Bearer ${resolved.apiKey}`
           },
           timeout: 60000
         }
       );
       return { success: true, data: response.data };
     } catch (error) {
-      console.error('【主进程】AI 请求失败:', error.message || error.code || 'unknown');
-      return { success: false, error: error.message };
+      const message = redactSecret(error.message || error.code || 'unknown', resolved?.apiKey);
+      console.error('【主进程】AI 请求失败:', message);
+      return { success: false, error: message };
     }
   });
 
   // IPC：流式 AI 请求（SSE）
-  ipcMain.handle('performAIStream', async (event, { requestData, apiUrl, apiKey }) => {
+  ipcMain.handle('performAIStream', async (event, { requestData } = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     // 生成请求ID用于在渲染进程区分不同流
     const requestId = `ai_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    let resolved = null;
     try {
+      resolved = resolveAiConfig(store);
+      if (!resolved.apiKey) return { success: false, error: '缺少 API Key，请先在设置中配置 StepFun API Key' };
+      const apiUrl = resolveAiRequestUrl(resolved, requestData);
       // 强制启用流式
       const payload = { ...requestData, stream: true };
       console.log(`【主进程】performAIStream 开始 requestId=${requestId} apiUrl=${apiUrl} model=${payload.model}`);
@@ -633,7 +609,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
         headers: {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
-          Authorization: `Bearer ${apiKey}`
+          Authorization: `Bearer ${resolved.apiKey}`
         },
         responseType: 'stream',
         timeout: 120000,
@@ -713,9 +689,9 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
         const errBody = errorBody.body || '';
         console.error(
           `【主进程】AI 流式 HTTP ${response.status} 错误 body${errorBody.truncated ? '（已截断）' : ''}:`,
-          errBody.slice(0, 1000)
+          redactSecret(errBody.slice(0, 1000), resolved.apiKey)
         );
-        return { success: false, error: `HTTP ${response.status}: ${errBody.slice(0, 400)}` };
+        return { success: false, error: redactSecret(`HTTP ${response.status}: ${errBody.slice(0, 400)}`, resolved.apiKey) };
       }
 
       const stream = response.data; // Node Readable
@@ -779,18 +755,23 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
         safeSend({ requestId, type: 'error', message });
       };
 
+      const redactDiagnostic = (value) => redactSecret(
+        typeof value === 'string' ? value : JSON.stringify(value),
+        resolved.apiKey
+      );
       const finalDiagnostic = (reason) => {
         if (deltaCount === 0) {
           console.warn(`【主进程】SSE 结束 reason=${reason} delta=0 event=${eventCount}`);
-          console.warn('【主进程】原始响应前 800 字节:', rawCapture.slice(0, 800));
-          console.warn('【主进程】首个解析后的 data JSON（样本）:', sampleDataStrings.slice(0, 3));
+          console.warn('【主进程】原始响应前 800 字节:', redactDiagnostic(rawCapture.slice(0, 800)));
+          console.warn('【主进程】首个解析后的 data JSON（样本）:', redactDiagnostic(sampleDataStrings.slice(0, 3)));
           const trimmed = rawCapture.trim();
           if (trimmed.startsWith('{')) {
             try {
               const obj = JSON.parse(trimmed);
               const msg = obj?.error?.message || obj?.message || JSON.stringify(obj);
-              console.error('【主进程】API 返回非流 JSON 错误:', msg);
-              sendError(`API 返回错误: ${msg}`);
+              const safeMsg = redactSecret(msg, resolved.apiKey);
+              console.error('【主进程】API 返回非流 JSON 错误:', safeMsg);
+              sendError(`API 返回错误: ${safeMsg}`);
               return true;
             } catch (_) { /* fall through */ }
           }
@@ -851,7 +832,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
             sendHeartbeat();
           }
         } catch (e) {
-          console.warn('【主进程】SSE data JSON 解析失败，前 200 字节:', dataStr.slice(0, 200));
+          console.warn('【主进程】SSE data JSON 解析失败，前 200 字节:', redactDiagnostic(dataStr.slice(0, 200)));
         }
       };
 
@@ -867,6 +848,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       };
 
       activeAIStreams.set(requestId, {
+        sender: event.sender,
         stream,
         abort: () => {
           if (settled) return;
@@ -906,8 +888,9 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       stream.on('error', (err) => {
         clearIdleTimer();
         cleanupActiveStream();
-        console.error('【主进程】SSE 流错误:', err?.message || err?.code || 'unknown');
-        sendError(err?.message || 'SSE 流错误');
+        const message = redactSecret(err?.message || err?.code || 'unknown', resolved.apiKey);
+        console.error('【主进程】SSE 流错误:', message);
+        sendError(message);
       });
 
       stream.on('close', () => {
@@ -921,18 +904,20 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       // 立即返回请求ID，让渲染进程开始监听
       return { success: true, requestId };
     } catch (error) {
-      console.error('【主进程】AI 流式请求失败:', error.message || error.code || 'unknown');
-      return { success: false, error: error?.message || 'AI 流式请求失败' };
+      const message = redactSecret(error?.message || error?.code || 'unknown', resolved?.apiKey);
+      console.error('【主进程】AI 流式请求失败:', message);
+      return { success: false, error: message };
     }
   });
 
   // IPC：主动中止指定的 AI 流
   ipcMain.handle('abortAIStream', async (event, { requestId } = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     if (!requestId || typeof requestId !== 'string') {
       return { success: false, error: 'requestId 必填' };
     }
     const active = activeAIStreams.get(requestId);
-    if (!active) {
+    if (!active || active.sender !== event.sender) {
       return { success: false, error: '未找到对应的 AI 流' };
     }
     try {
@@ -947,6 +932,10 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
   // IPC：无字幕视频 AI 自动转写（StepFun ASR SSE）
   ipcMain.handle('transcribeVideo', async (event, payload = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
+    if (!await isMediaPathAuthorized(payload.videoPath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+      return { success: false, error: '视频未授权，请重新选择' };
+    }
     const suppliedRequestId = payload.requestId;
     if (suppliedRequestId !== undefined && suppliedRequestId !== null && typeof suppliedRequestId !== 'string') {
       return { success: false, error: 'requestId 必须是字符串' };
@@ -980,7 +969,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
         throw new Error('缺少 API Key，请先在设置中配置 StepFun API Key');
       }
       controller = new AbortController();
-      activeTranscriptions.set(requestId, controller);
+      activeTranscriptions.set(requestId, { controller, sender: event.sender });
       const result = await transcribeVideo({
         videoPath: payload.videoPath,
         requestId,
@@ -1006,10 +995,11 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
           message: result.cached ? '已使用转写缓存' : '字幕转写完成'
         });
         try {
-          if (event?.sender && !event.sender.isDestroyed?.()) {
+          if (payload.publishSubtitles !== false && event?.sender && !event.sender.isDestroyed?.()) {
             event.sender.send('subtitleLoaded', {
               success: true,
               subtitles: result.cues,
+              videoPath: payload.videoPath,
               source: 'asr'
             });
           }
@@ -1029,25 +1019,30 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       sendProgress('error', { percent: 0, message });
       return { success: false, error: message };
     } finally {
-      if (controller && activeTranscriptions.get(requestId) === controller) {
+      if (controller && activeTranscriptions.get(requestId)?.controller === controller) {
         activeTranscriptions.delete(requestId);
       }
     }
   });
 
   ipcMain.handle('abortTranscribe', async (event, { requestId } = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     if (!requestId || typeof requestId !== 'string') {
       return { success: false, error: 'requestId 必填' };
     }
-    const controller = activeTranscriptions.get(requestId);
-    if (!controller) {
+    const active = activeTranscriptions.get(requestId);
+    if (!active || active.sender !== event.sender) {
       return { success: false, error: '未找到正在进行的转写请求' };
     }
-    controller.abort();
+    active.controller.abort();
     return { success: true };
   });
 
   ipcMain.handle('readVideoFile', (event, filePath) => {
+    if (!isTrustedIpc(event, getMainWindow())) throw new Error('不受信任的 IPC 来源');
+    if (!isMediaPathAuthorizedSync(filePath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+      throw new Error('视频未授权');
+    }
     try {
       // 读取视频文件并返回数据
       return fs.readFileSync(filePath);
@@ -1059,105 +1054,239 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
   // 新增：分段读取视频数据接口，返回指定偏移和长度的 Buffer
   ipcMain.handle('readVideoChunk', async (event, videoPath, offset, length) => {
+    if (!isTrustedIpc(event, getMainWindow())) return null;
+    if (!isMediaPathAuthorizedSync(videoPath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) return null;
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length <= 0 || length > 8 * 1024 * 1024) return null;
+    let fd;
     try {
-      const fd = await fs.promises.open(videoPath, 'r');
+      fd = await fs.promises.open(videoPath, 'r');
       const buffer = Buffer.alloc(length);
       const { bytesRead } = await fd.read(buffer, 0, length, offset);
-      await fd.close();
       // 如果读取的字节少于请求长度，截断返回
       return bytesRead < length ? buffer.slice(0, bytesRead) : buffer;
     } catch (error) {
       console.error('【主进程】readVideoChunk 错误:', error);
       return null;
+    } finally {
+      if (fd) await fd.close().catch(() => {});
     }
   });
 
-  // ===== 视频准备：智能 codec 检测，能直接播就不转 =====
-  // 浏览器内的 Chromium 可以播 H.264/AAC 容器无关；只有 codec 不兼容才转码。
-  const VIDEO_PLAYABLE_CODECS = new Set(["h264", "avc1", "avc"]);
-  const AUDIO_PLAYABLE_CODECS = new Set(["aac", "mp4a"]);
+  // ===== 视频准备：直接播放 / 无损 remux / 仅转音频 / 最后全量转码 =====
+  const CACHE_EXTENSIONS = ['mp4', 'webm'];
 
-  async function decideVideoStrategy(inputPath) {
+  function isCacheOutputPath(filePath) {
+    return path.dirname(path.resolve(filePath)) === path.resolve(CACHE_CONFIG.tmpDir)
+      && /^[a-f0-9]{20}\.(?:mp4|webm)$/i.test(path.basename(filePath));
+  }
+
+  async function decideVideoStrategy(inputPath, sourceStat) {
     try {
       // The bundled binary is ffmpeg-only (no ffprobe), so probe via `ffmpeg -i`.
-      const info = await probeMedia(inputPath);
-      const vc = info.videoCodec;
-      const ac = info.audioCodec;
-      const formatName = info.formatName;
-      const isMp4Container = /mp4|m4v|mov/.test(formatName);
-      const isMatroska = /matroska|webm/.test(formatName);
-      const playableCodec = VIDEO_PLAYABLE_CODECS.has(vc) && (!info.hasAudio || AUDIO_PLAYABLE_CODECS.has(ac));
-      // mp4 / mov 容器 + H.264/AAC：直接放
-      // mkv / webm 容器 + H.264/AAC：Chromium 也能放（webm/mkv 大部分支持）
-      const directPlay = playableCodec && (isMp4Container || isMatroska);
-      return { directPlay, vc, ac, formatName, duration: info.duration };
-    } catch (err) {
-      console.warn("[probe] 探测失败，将走转码路径:", err.message);
-      return { directPlay: false, vc: "", ac: "", formatName: "", duration: 0, error: err.message };
+      const info = await mediaProbeCache.get(inputPath, sourceStat);
+      let strategy = decideVideoStrategyFromProbe(inputPath, info, null);
+      // Encoder discovery is only needed when video really must be encoded.
+      // Direct/remux/audio-only opens avoid spawning an extra FFmpeg process.
+      if (strategy.action === 'transcode' && strategy.known && process.platform === 'darwin') {
+        try {
+          const capabilities = await getFfmpegCapabilities();
+          strategy = decideVideoStrategyFromProbe(inputPath, info, capabilities);
+        } catch (error) {
+          console.warn('[ffmpeg] 编码器能力探测失败，使用软件回退:', error.message);
+        }
+      }
+      return { info, strategy };
+    } catch (error) {
+      console.warn('[probe] 探测失败，将走软件转码路径:', error.message);
+      return {
+        info: null,
+        strategy: decideVideoStrategyFromProbe(inputPath, null, null)
+      };
     }
   }
 
+  async function holdExistingCacheOutput(cacheKey, sender) {
+    for (const extension of CACHE_EXTENSIONS) {
+      const candidate = path.join(CACHE_CONFIG.tmpDir, `${cacheKey}.${extension}`);
+      let leaseId;
+      try {
+        const initial = await fs.promises.stat(candidate);
+        if (!initial.isFile() || initial.size === 0) continue;
+        // Reserve before trusting the file. A cleanup already under way finishes
+        // before retain resolves, so a deleted cache entry is recreated later.
+        leaseId = await holdCacheLease(candidate, sender);
+        const retained = await fs.promises.stat(candidate);
+        if (!retained.isFile() || retained.size === 0) {
+          releaseCacheLease(leaseId, sender);
+          continue;
+        }
+        await authorizeMediaPath(candidate, sender);
+        return { path: candidate, leaseId };
+      } catch (error) {
+        if (leaseId) releaseCacheLease(leaseId, sender);
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
+    }
+    return null;
+  }
 
-  // prepareVideo: 探测 codec，能直接播就不转，否则转 H.264/AAC mp4
+  async function finishCacheHit(filePath, leaseId, sender, extra = {}) {
+    if (!cacheLeases.has(leaseId)) throw new Error('播放器已关闭');
+    await authorizeMediaPath(filePath, sender);
+    const now = new Date();
+    await fs.promises.utimes(filePath, now, now).catch(() => {});
+    await cleanupCache();
+    return { success: true, path: filePath, cacheLeaseId: leaseId, ...extra };
+  }
+
+  // prepareVideo: probe once per source version, reuse completed cache outputs,
+  // and only encode the streams that are actually incompatible.
   ipcMain.handle('prepareVideo', async (event, inputPath) => {
+    let cacheLeaseId;
+    let fallbackCacheLeaseId;
+    let sourceLeaseId;
+    const sender = event?.sender;
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     try {
-      if (!fs.existsSync(inputPath)) {
-        return { success: false, error: '文件不存在' };
+      if (!await isMediaPathAuthorized(inputPath, sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+        return { success: false, error: '视频未授权，请重新选择或从最近播放打开' };
+      }
+      if (!fs.existsSync(inputPath)) return { success: false, error: '文件不存在' };
+
+      // A user may open a converted file directly. Its controlled cache name and
+      // extension are sufficient; do not probe an output we already generated.
+      if (isCacheOutputPath(inputPath)) {
+        sourceLeaseId = await holdCacheLease(inputPath, sender);
+        if (!fs.existsSync(inputPath)) throw new Error('缓存文件已被清理，请重新打开源视频');
+        const extension = path.extname(inputPath).toLowerCase();
+        cacheLeaseId = sourceLeaseId;
+        sourceLeaseId = undefined;
+        return await finishCacheHit(inputPath, cacheLeaseId, sender, {
+          converted: false, strategy: 'direct', mimeType: extension === '.webm' ? 'video/webm' : 'video/mp4'
+        });
       }
 
-      const { directPlay, vc, ac, formatName } = await decideVideoStrategy(inputPath);
-      console.log(`[prepareVideo] ${path.basename(inputPath)} codec=${vc}/${ac} format=${formatName} directPlay=${directPlay}`);
-
-      if (directPlay) {
-        return { success: true, path: inputPath, converted: false };
-      }
-
-      // 需要转码
-      if (!fs.existsSync(CACHE_CONFIG.tmpDir)) {
-        await fs.promises.mkdir(CACHE_CONFIG.tmpDir, { recursive: true });
-      }
       const sourceStat = await fs.promises.stat(inputPath);
       const cacheKey = buildVideoCacheKey(inputPath, sourceStat);
-      const outputPath = path.join(CACHE_CONFIG.tmpDir, `${cacheKey}.mp4`);
+      await fs.promises.mkdir(CACHE_CONFIG.tmpDir, { recursive: true });
 
-      if (!fs.existsSync(outputPath)) {
-        if (activeTranscodes.has(cacheKey)) {
-          await activeTranscodes.get(cacheKey);
-        } else {
-          const transcode = (async () => {
-            const partialPath = `${outputPath}.part`;
-            try {
-              await new Promise((resolve, reject) => {
-                ffmpeg(inputPath)
-                  .outputOptions(['-preset veryfast', '-crf 28', '-movflags faststart', '-threads 0'])
-                  .output(partialPath)
-                  .videoCodec('libx264')
-                  .audioCodec('aac')
-                  .format('mp4')
-                  .on('end', resolve)
-                  .on('error', reject)
-                  .run();
-              });
-              await fs.promises.rename(partialPath, outputPath);
-            } finally {
-              await fs.promises.rm(partialPath, { force: true });
-            }
-          })();
-          activeTranscodes.set(cacheKey, transcode);
-          try {
-            await transcode;
-          } finally {
-            activeTranscodes.delete(cacheKey);
-          }
-        }
+      // Both legacy libx264 MP4 outputs and new remux/audio-only MP4/WebM outputs
+      // are reusable. Checking the source-versioned name avoids probing the
+      // source again on subsequent opens, including after an app restart.
+      const cached = await holdExistingCacheOutput(cacheKey, sender);
+      if (cached) {
+        cacheLeaseId = cached.leaseId;
+        return await finishCacheHit(cached.path, cacheLeaseId, sender, {
+          converted: true, cached: true, strategy: 'cached',
+          mimeType: path.extname(cached.path).toLowerCase() === '.webm' ? 'video/webm' : 'video/mp4'
+        });
       }
 
+      const { info, strategy } = await decideVideoStrategy(inputPath, sourceStat);
+      if (info && !info.hasVideo) throw new Error('未找到可播放的视频流（可能只有封面或音频）');
+      const vc = info?.videoCodec || '';
+      const ac = info?.audioCodec || '';
+      console.log(`[prepareVideo] ${path.basename(inputPath)} codec=${vc}/${ac} format=${info?.formatName || ''} strategy=${strategy.action}`);
+      if (strategy.action === 'direct') {
+        return { success: true, path: inputPath, converted: false, strategy: strategy.action, mimeType: strategy.mimeType };
+      }
+
+      let outputPath = path.join(CACHE_CONFIG.tmpDir, `${cacheKey}.${strategy.extension}`);
+      // Reserve before checking or creating the file. Cleanup cannot remove it
+      // while preparation, playback, or a late renderer response still holds it.
+      cacheLeaseId = await holdCacheLease(outputPath, sender);
+      if (strategy.outputFormat === 'webm') {
+        // A failed WebM remux/audio-only attempt falls back to H.264/AAC MP4.
+        // Reserve that path too so every concurrent waiter retains the final
+        // file even if another waiter closes first.
+        fallbackCacheLeaseId = await holdCacheLease(
+          path.join(CACHE_CONFIG.tmpDir, `${cacheKey}.mp4`), sender
+        );
+      }
+      let conversion = null;
+      let outputExists = false;
+      try {
+        const existing = await fs.promises.stat(outputPath);
+        outputExists = existing.isFile() && existing.size > 0;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+
+      if (!outputExists) {
+        let task = activeTranscodes.get(outputPath);
+        if (!task) {
+          task = { senders: new Set(), promise: null };
+          const current = task;
+          const sendProgress = progress => {
+            for (const receiver of current.senders) {
+              if (receiver?.send && !receiver.isDestroyed?.()) {
+                try { receiver.send('conversion-progress', { inputPath, ...progress }); } catch (_) {}
+              }
+            }
+          };
+          task.senders.add(sender);
+          task.promise = (async () => {
+            try {
+              conversion = await transcodeVideo({
+                inputPath, outputPath, info, strategy, onProgress: sendProgress
+              });
+              current.result = conversion;
+              // Replace a zero-byte/stale placeholder left by an interrupted
+              // older run. Windows cannot rename over an existing file.
+              await fs.promises.rm(conversion.outputPath, { force: true });
+              // Only a fully written and probe-validated file becomes visible.
+              await fs.promises.rename(conversion.partialPath, conversion.outputPath);
+            } finally {
+              await fs.promises.rm(conversion?.partialPath || `${outputPath}.part`, { force: true });
+            }
+          })().finally(() => { if (activeTranscodes.get(outputPath) === current) activeTranscodes.delete(outputPath); });
+          activeTranscodes.set(outputPath, task);
+        } else {
+          task.senders.add(sender);
+        }
+        await task.promise;
+        conversion = task.result || conversion;
+      }
+
+      if (conversion && conversion.outputPath !== outputPath) {
+        releaseCacheLease(cacheLeaseId, sender);
+        cacheLeaseId = fallbackCacheLeaseId;
+        fallbackCacheLeaseId = undefined;
+        outputPath = conversion.outputPath;
+      }
+      if (fallbackCacheLeaseId) {
+        releaseCacheLease(fallbackCacheLeaseId, sender);
+        fallbackCacheLeaseId = undefined;
+      }
+
+      if (!cacheLeases.has(cacheLeaseId)) throw new Error('播放器已关闭');
+      await authorizeMediaPath(outputPath, sender);
+      const now = new Date();
+      await fs.promises.utimes(outputPath, now, now).catch(() => {});
       await cleanupCache();
-      return { success: true, path: outputPath, converted: true };
+      return {
+        success: true, path: outputPath, converted: true, cacheLeaseId,
+        strategy: conversion?.strategy || 'cached', encoder: conversion?.encoder,
+        mimeType: conversion?.outputFormat === 'webm' ? 'video/webm'
+          : conversion?.outputFormat === 'mp4' ? 'video/mp4' : strategy.mimeType,
+        cached: !conversion
+      };
     } catch (error) {
+      if (cacheLeaseId) releaseCacheLease(cacheLeaseId, sender);
+      if (fallbackCacheLeaseId) releaseCacheLease(fallbackCacheLeaseId, sender);
+      void cleanupCache();
       console.error('[prepareVideo] 失败:', error.message);
       return { success: false, error: error.message };
+    } finally {
+      if (sourceLeaseId) { releaseCacheLease(sourceLeaseId, sender); void cleanupCache(); }
     }
+  });
+
+  ipcMain.handle('releaseVideoCache', async (event, id) => {
+    releaseCacheLease(id, event?.sender);
+    await cleanupCache();
+    return { success: true };
   });
 
   // 添加清理缓存的 IPC 处理程序
@@ -1173,7 +1302,9 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
 
   // 检查文件是否存在
   ipcMain.handle('checkFileExists', async (event, filePath) => {
+    if (!isTrustedIpc(event, getMainWindow())) return false;
     try {
+      if (!await isMediaPathAuthorized(filePath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) return false;
       await fs.promises.access(filePath);
       return true;
     } catch {
@@ -1358,82 +1489,36 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   // [S7] 已删除：getLearningOverview / analyzeLearningPattern / getLearningReport / getWordFrequencyStats
   // 这些 handler 全部基于已废弃的 ai_queries 表，前端改为直接聚合 highlights。
 
-  // 保存学习计划
+  // 保存学习计划（store 内在事务内校验生成基线，拒绝旧请求覆盖新计划）
   ipcMain.handle('saveStudyPlan', (event, payload) => {
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
-
     try {
-      const planData = payload?.planData || payload?.planText || JSON.stringify(payload?.plan || payload?.structuredPlan || {}, null, 2);
-      const structuredPlan = payload?.structuredPlan || payload?.plan || {};
-      const days = payload?.days || structuredPlan?.days || 7;
-      const createdAt = payload?.createdAt || new Date().toISOString();
-
-      if (!planData) {
-        return { error: '学习计划内容不能为空' };
-      }
-
-      // 将旧计划标记为completed
-      db.prepare('UPDATE study_plans SET status = ? WHERE status = ?').run('completed', 'active');
-
-      const stmt = db.prepare(`
-      INSERT INTO study_plans (plan_data, structured_plan, days, status, created_at, updated_at)
-      VALUES (?, ?, ?, 'active', ?, ?)
-    `);
-
-      stmt.run(
-        planData,
-        JSON.stringify(structuredPlan),
-        days,
-        createdAt,
-        new Date().toISOString()
-      );
-
-      return { success: true };
+      return saveStudyPlan(db, payload);
     } catch (error) {
       console.error('保存学习计划失败:', error);
       return { error: error.message };
     }
   });
 
-  // 获取当前学习计划
+  // 获取当前学习计划及真实逐日打卡记录
   ipcMain.handle('getCurrentStudyPlan', (event) => {
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
-
     try {
-      const plan = db.prepare(`
-      SELECT * FROM study_plans 
-      WHERE status = 'active' 
-      ORDER BY created_at DESC 
-      LIMIT 1
-    `).get();
-
-      if (!plan) return null;
-
-      return {
-        ...plan,
-        structuredPlan: plan.structured_plan ? JSON.parse(plan.structured_plan) : null
-      };
+      return getCurrentStudyPlan(db);
     } catch (error) {
       console.error('获取学习计划失败:', error);
       return { error: error.message };
     }
   });
 
-  // 更新学习计划进度
+  // date 模式按本地日期幂等打卡；progress 模式仅兼容旧客户端
   ipcMain.handle('updatePlanProgress', (event, progress) => {
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
-
     try {
-      db.prepare(`
-      UPDATE study_plans 
-      SET progress = ?, updated_at = ? 
-      WHERE status = 'active'
-    `).run(progress.progress || 0, new Date().toISOString());
-
-      return { success: true };
+      return updatePlanProgress(db, progress);
     } catch (error) {
       console.error('更新学习计划进度失败:', error);
       return { error: error.message };
@@ -1444,6 +1529,47 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   // 这些 handler 全部基于已废弃的 vocabulary / vocabulary_reviews 表，前端改用 highlights 相关 API（getDueHighlights / submitReview / getHighlightsStats / createHighlight）。
 
   // ===== T1-2: highlights CRUD handlers =====
+
+  ipcMain.handle('extractSentenceAudio', async (event, payload = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
+    try {
+      const videoPath = learningTime.resolveVideoSource(state.db, payload.videoPath);
+      if (!await isMediaPathAuthorized(videoPath, event.sender, { db: state.db, cacheDir: CACHE_CONFIG.tmpDir })) {
+        return { success: false, error: '视频未授权，请重新选择' };
+      }
+      return { success: true, ...await extractSentenceAudio({ ...payload, videoPath }) };
+    } catch (error) {
+      console.error('提取单句音频失败:', error.message);
+      return { success: false, error: error.message || '提取单句音频失败' };
+    }
+  });
+
+  ipcMain.handle('saveSentence', (event, payload = {}) => {
+    try {
+      if (!state.db) throw new Error('数据库未初始化');
+      return { success: true, sentence: saveSentence(state.db, payload) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('getSavedSentences', () => {
+    try {
+      if (!state.db) throw new Error('数据库未初始化');
+      return { success: true, sentences: getSavedSentences(state.db) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('readSentenceAudio', (event, { id } = {}) => {
+    try {
+      if (!state.db) throw new Error('数据库未初始化');
+      return { success: true, audioBase64: readSentenceAudio(state.db, id) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
 
   // createHighlight (UPSERT by video_path + original_text)
   ipcMain.handle('createHighlight', (event, highlightData) => {
@@ -1604,119 +1730,33 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     }
   });
 
-  // ===== T1-3: SRS handlers =====
-
-  // SM-2 与状态流转已抽到 main/srs.js（纯函数，可单测）
-
-  // getDueHighlights
-  ipcMain.handle('getDueHighlights', (event, { limit = 20, status, excludeStatus } = {}) => {
+  // ===== Review queue, scheduling and statistics =====
+  ipcMain.handle('getDueHighlights', (event, options = {}) => {
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
     try {
-      const now = new Date().toISOString();
-      let sql = 'SELECT * FROM highlights WHERE (next_review IS NULL OR next_review <= ?)';
-      const params = [now];
-
-      if (status) {
-        sql += ' AND status = ?';
-        params.push(status);
-      }
-      // 复习队列要排除用户主动归档的词，但不能按 status='learning' 过滤 ——
-      // 那样 status 已推进到 reviewed/mastered 但还没到期的词会被永久漏掉。
-      if (excludeStatus) {
-        sql += ' AND (status IS NULL OR status != ?)';
-        params.push(excludeStatus);
-      }
-
-      sql += ' ORDER BY next_review ASC NULLS FIRST, created_at ASC LIMIT ?';
-      params.push(limit);
-
-      const highlights = db.prepare(sql).all(...params);
-      return highlights;
+      return review.getDueHighlights(db, options);
     } catch (error) {
       console.error('getDueHighlights error:', error);
       return { error: error.message };
     }
   });
 
-  // submitReview
-  ipcMain.handle('submitReview', (event, { id, quality }) => {
-    const db = getDb();
-    if (!db) return { error: '数据库未初始化' };
+  ipcMain.handle('submitReview', (event, { id, quality } = {}) => {
+    if (!state.db) return { error: '数据库未初始化' };
     try {
-      if (!id) return { error: 'id is required' };
-      if (quality === undefined || quality === null) return { error: 'quality is required' };
-
-      // Get current highlight
-      const highlight = db.prepare('SELECT * FROM highlights WHERE id = ?').get(id);
-      if (!highlight) return { error: 'Highlight not found' };
-
-      // Calculate new SRS values using SM-2
-      const { ease, interval, repetitions, next_review } = calculateSM2(highlight, quality);
-      // 同步推进学习状态：learning → reviewed → mastered
-      const status = nextReviewStatus(highlight.status, quality, repetitions, interval);
-
-      // Update highlight
-      db.prepare(`
-        UPDATE highlights
-        SET ease = ?, interval = ?, repetitions = ?, next_review = ?, status = ?,
-            last_review = datetime('now'), updated_at = datetime('now')
-        WHERE id = ?
-      `).run(ease, interval, repetitions, next_review, status, id);
-
-      return {
-        success: true,
-        srs_data: { ease, interval, repetitions, next_review },
-        status
-      };
+      return review.submitReview(state.db, id, quality);
     } catch (error) {
       console.error('submitReview error:', error);
       return { error: error.message };
     }
   });
 
-  // ===== T1-3 bonus: highlights stats aggregation =====
   ipcMain.handle('getHighlightsStats', () => {
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
     try {
-      const total = db.prepare('SELECT COUNT(*) as count FROM highlights').get().count;
-      const byStatus = db.prepare(`
-        SELECT status, COUNT(*) as count FROM highlights GROUP BY status
-      `).all();
-      const totalVideos = db.prepare(
-        'SELECT COUNT(DISTINCT video_path) as count FROM highlights'
-      ).get().count;
-      const todayReviewed = db.prepare(`
-        SELECT COUNT(*) as count FROM highlights
-        WHERE date(last_review, 'localtime') = date('now', 'localtime')
-      `).get().count;
-      // streakDays: 按 last_review 的本地日期，往前数连续天数
-      const reviewDays = db.prepare(`
-        SELECT DISTINCT date(last_review, 'localtime') as day FROM highlights
-        WHERE last_review IS NOT NULL ORDER BY day DESC
-      `).all().map(r => r.day);
-      let streak = 0;
-      for (let i = 0; i < reviewDays.length; i++) {
-        const expected = new Date();
-        expected.setDate(expected.getDate() - i);
-        // 用本地 YYYY-MM-DD 比较
-        const expectedKey = `${expected.getFullYear()}-${String(expected.getMonth() + 1).padStart(2, '0')}-${String(expected.getDate()).padStart(2, '0')}`;
-        if (reviewDays[i] === expectedKey) streak++;
-        else break;
-      }
-      const statusMap = {};
-      byStatus.forEach(r => { statusMap[r.status] = r.count; });
-      return {
-        totalHighlights: total,
-        pendingHighlights: statusMap.pending || 0,
-        reviewedHighlights: statusMap.reviewed || 0,
-        archivedHighlights: statusMap.archived || 0,
-        masteredHighlights: statusMap.mastered || 0,
-        totalVideos,
-        todayReviewed,
-        streakDays: streak
-      };
+      return review.getHighlightsStats(db);
     } catch (error) {
       console.error('getHighlightsStats error:', error);
       return { error: error.message };
@@ -1750,6 +1790,18 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       return result;
     } catch (error) {
       console.error('getHighlightsDailyCount error:', error);
+      return { error: error.message };
+    }
+  });
+
+  // Daily learning history across highlights, reviews, playback time, and clips.
+  ipcMain.handle('getDailyLearningStats', (event, options = {}) => {
+    const db = getDb();
+    if (!db) return { error: '数据库未初始化' };
+    try {
+      return getDailyLearningStats(db, options);
+    } catch (error) {
+      console.error('getDailyLearningStats error:', error);
       return { error: error.message };
     }
   });
@@ -1805,11 +1857,11 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   };
 
   ipcMain.handle('generateTTS', async (event, payload = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     const {
       text,
       voice = 'boyinnansheng',
       model = 'stepaudio-2.5-tts',
-      apiKey,
       format = 'mp3',
       speed = 1.0,
       instruction = ''
@@ -1820,10 +1872,13 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     if (model === 'step-tts-2') {
       return { success: false, error: 'step-tts-2 已下线，请改用 stepaudio-2.5-tts' };
     }
-    if (!apiKey) {
-      return { success: false, error: '缺少 API Key' };
+    if (!['mp3', 'wav', 'flac', 'opus'].includes(format)) {
+      return { success: false, error: '不支持的音频格式' };
     }
+    let resolved = null;
     try {
+      resolved = resolveAiConfig(store);
+      if (!resolved.apiKey) return { success: false, error: '缺少 API Key，请先在设置中配置 StepFun API Key' };
       const cleaned = stripMarkdown(text);
       const chunks = splitForTTS(cleaned, 900);
       const buffers = [];
@@ -1841,7 +1896,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
           {
             headers: {
               'Content-Type': 'application/json',
-              Authorization: `Bearer ${apiKey}`
+              Authorization: `Bearer ${resolved.apiKey}`
             },
             responseType: 'arraybuffer',
             timeout: 120000
@@ -1852,34 +1907,46 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       if (!buffers.length) return { success: false, error: '文本为空' };
       const buf = Buffer.concat(buffers);
       const dir = getStoriesDir();
-      const fileName = `tts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${format}`;
+      const fileName = `tts_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${format}`;
       const filePath = path.join(dir, fileName);
-      await fs.promises.writeFile(filePath, buf);
+      await fs.promises.writeFile(filePath, buf, { flag: 'wx' });
+      try {
+        registerGeneratedAudioFile(filePath, { storiesDir: dir });
+      } catch (error) {
+        await fs.promises.rm(filePath, { force: true }).catch(() => {});
+        throw error;
+      }
       return { success: true, filePath, size: buf.length, format, chunks: buffers.length };
     } catch (error) {
-      const msg = error?.response?.data
+      const rawMessage = error?.response?.data
         ? Buffer.isBuffer(error.response.data)
           ? error.response.data.toString('utf8')
           : JSON.stringify(error.response.data)
         : error.message;
+      const msg = redactSecret(rawMessage, resolved?.apiKey);
       console.error('generateTTS 失败:', msg);
       return { success: false, error: msg };
     }
   });
 
   ipcMain.handle('readAudioFile', async (event, filePath) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     try {
       if (!filePath || typeof filePath !== 'string') {
         return { success: false, error: 'filePath 必填' };
       }
-      const buf = await fs.promises.readFile(filePath);
-      return { success: true, base64: buf.toString('base64'), size: buf.length };
+      const { buffer, size } = await readAllowedAudioFile(filePath, {
+        db: state.db,
+        storiesDir: getStoriesDir()
+      });
+      return { success: true, base64: buffer.toString('base64'), size };
     } catch (error) {
       return { success: false, error: error.message };
     }
   });
 
   ipcMain.handle('saveStory', (event, payload = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { error: '不受信任的 IPC 来源' };
     const db = getDb();
     if (!db) return { error: '数据库未就绪' };
     try {
@@ -1896,10 +1963,16 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
         audioPath = null,
         audioSize = null
       } = payload;
+      const registeredAudioPath = audioPath
+        ? resolveGeneratedAudioFile(audioPath, { storiesDir: getStoriesDir() }).path
+        : null;
       const stmt = db.prepare(`
-        INSERT INTO stories (title, body_en, body_zh, vocab_words, style, difficulty, model, chat_model, voice, audio_path, audio_size)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO stories (title, body_en, body_zh, vocab_words, style, difficulty, model, chat_model, voice, audio_path, audio_size, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
+      // Migrated legacy tables added created_at without a default. Always write
+      // an explicit UTC instant instead of relying on SQLite's column default.
+      const createdAt = new Date().toISOString();
       const info = stmt.run(
         title,
         bodyEn,
@@ -1910,8 +1983,9 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
         model,
         chatModel,
         voice,
-        audioPath,
-        audioSize
+        registeredAudioPath,
+        audioSize,
+        createdAt
       );
       return { success: true, id: info.lastInsertRowid };
     } catch (error) {
@@ -1921,14 +1995,18 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   });
 
   ipcMain.handle('updateStoryAudio', (event, payload = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { error: '不受信任的 IPC 来源' };
     const db = getDb();
     if (!db) return { error: '数据库未就绪' };
     try {
       const { id, audioPath, audioSize, voice, model } = payload;
+      const registeredAudioPath = audioPath
+        ? resolveGeneratedAudioFile(audioPath, { storiesDir: getStoriesDir() }).path
+        : null;
       db.prepare(`
         UPDATE stories SET audio_path = ?, audio_size = ?, voice = COALESCE(?, voice), model = COALESCE(?, model)
         WHERE id = ?
-      `).run(audioPath || null, audioSize || null, voice || null, model || null, id);
+      `).run(registeredAudioPath, audioSize || null, voice || null, model || null, id);
       return { success: true };
     } catch (error) {
       console.error('updateStoryAudio error:', error);
@@ -1937,11 +2015,12 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   });
 
   ipcMain.handle('getStories', (event, { limit = 50, offset = 0 } = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { error: '不受信任的 IPC 来源' };
     const db = getDb();
     if (!db) return { error: '数据库未就绪' };
     try {
       const rows = db.prepare(`
-        SELECT * FROM stories ORDER BY created_at DESC LIMIT ? OFFSET ?
+        SELECT * FROM stories ORDER BY julianday(created_at) DESC, id DESC LIMIT ? OFFSET ?
       `).all(limit, offset);
       return rows.map((r) => ({ ...r, vocab_words: safeParseJson(r.vocab_words, []) }));
     } catch (error) {
@@ -1951,6 +2030,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   });
 
   ipcMain.handle('getStory', (event, { id } = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { error: '不受信任的 IPC 来源' };
     const db = getDb();
     if (!db) return { error: '数据库未就绪' };
     try {
@@ -1963,16 +2043,31 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     }
   });
 
-  ipcMain.handle('deleteStory', async (event, { id } = {}) => {
+  ipcMain.handle('deleteStory', (event, { id } = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { error: '不受信任的 IPC 来源' };
     const db = getDb();
     if (!db) return { error: '数据库未就绪' };
     try {
-      const row = db.prepare('SELECT audio_path FROM stories WHERE id = ?').get(id);
-      db.prepare('DELETE FROM stories WHERE id = ?').run(id);
-      if (row && row.audio_path) {
-        try { await fs.promises.unlink(row.audio_path); } catch (_) {}
-      }
-      return { success: true };
+      return db.transaction(() => {
+        const row = db.prepare('SELECT audio_path FROM stories WHERE id = ?').get(id);
+        db.prepare('DELETE FROM stories WHERE id = ?').run(id);
+        if (row && row.audio_path) {
+          const stillReferenced = db.prepare('SELECT audio_path FROM stories WHERE audio_path IS NOT NULL').all()
+            .some((other) => {
+              if (typeof other.audio_path !== 'string') return false;
+              if (other.audio_path === row.audio_path) return true;
+              try { return fs.realpathSync(other.audio_path) === fs.realpathSync(row.audio_path); } catch (_) {
+                return path.resolve(other.audio_path) === path.resolve(row.audio_path);
+              }
+            });
+          if (!stillReferenced) {
+            // Historical paths outside the app directory are deliberately left
+            // untouched; only a controlled TTS output may be unlinked.
+            try { deleteControlledAudioFile(row.audio_path, { storiesDir: getStoriesDir() }); } catch (_) {}
+          }
+        }
+        return { success: true };
+      })();
     } catch (error) {
       console.error('deleteStory error:', error);
       return { error: error.message };
@@ -1980,18 +2075,26 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   });
 
   ipcMain.handle('downloadStoryFile', async (event, payload = {}) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
     try {
       const { suggestedName = 'story', content, sourcePath, mimeFilters } = payload;
+      const safeName = path.basename(String(suggestedName || 'story')).replace(/[\0\r\n]/g, '') || 'story';
       const filters = Array.isArray(mimeFilters) && mimeFilters.length
         ? mimeFilters
         : [{ name: 'All Files', extensions: ['*'] }];
-      const defaultPath = path.join(app.getPath('downloads'), suggestedName);
+      if (sourcePath) {
+        await resolveAllowedAudioFile(sourcePath, { db: state.db, storiesDir: getStoriesDir() });
+      }
+      const defaultPath = path.join(app.getPath('downloads'), safeName);
       const { filePath, canceled } = await dialog.showSaveDialog({ defaultPath, filters });
       if (canceled || !filePath) {
         return { success: false, canceled: true };
       }
       if (sourcePath) {
-        await fs.promises.copyFile(sourcePath, filePath);
+        // Revalidate and read through a no-follow descriptor after the dialog;
+        // never copy directly from a renderer-supplied path.
+        const { buffer } = await readAllowedAudioFile(sourcePath, { db: state.db, storiesDir: getStoriesDir() });
+        await fs.promises.writeFile(filePath, buffer);
       } else if (typeof content === 'string') {
         await fs.promises.writeFile(filePath, content, 'utf8');
       } else {
@@ -1999,7 +2102,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       }
       return { success: true, filePath };
     } catch (error) {
-      console.error('downloadStoryFile error:', error);
+      console.error('downloadStoryFile error:', error.message);
       return { success: false, error: error.message };
     }
   });

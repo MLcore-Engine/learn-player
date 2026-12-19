@@ -12,6 +12,10 @@ import type {
   ExtractFrameResult,
   WatchTime,
   WatchTimeUpdate,
+  PlaybackEvent,
+  PlaybackResult,
+  RecentVideo,
+  RelocateVideoResult,
   SaveApiKeyPayload,
   ApiKeyResult,
   PerformAIRequestResult,
@@ -23,7 +27,6 @@ import type {
   ExportPdfPayload,
   ExportPdfResult,
   PrepareVideoResult,
-  UpdatePlanProgressPayload,
   DictionaryStatus,
   SelectDictionaryResult
 } from '../types/ipc';
@@ -33,6 +36,8 @@ import type {
   Highlight,
   HighlightsStats,
   HighlightDailyCount,
+  DailyLearningStat,
+  DailyLearningStatsOptions,
   GetHighlightsOptions,
   GetDueHighlightsOptions,
   SubmitReviewOptions,
@@ -40,8 +45,12 @@ import type {
 } from '../types/highlight';
 import type {
   StudyPlanRow,
-  SaveStudyPlanPayload
+  SaveStudyPlanPayload,
+  SaveStudyPlanResult,
+  UpdatePlanProgressPayload,
+  UpdatePlanProgressResult
 } from '../types/plan';
+import type { ExtractSentenceAudioInput, ExtractSentenceAudioResult, SentenceClip, SentenceAudioResult, SaveSentenceResult, SavedSentencesResult } from '../types/sentence';
 import type {
   StoryRow,
   GenerateTTSPayload,
@@ -65,11 +74,16 @@ export const IPC_CHANNELS = {
     selectSubtitle: 'selectSubtitle',
     selectVideo: 'selectVideo',
     getWatchTime: 'getWatchTime',
+    recordPlayback: 'recordPlayback',
+    getRecentVideos: 'getRecentVideos',
+    relocateVideoProgress: 'relocateVideoProgress',
+    findMatchingSubtitle: 'findMatchingSubtitle',
     saveApiKey: 'saveApiKey',
     getApiKey: 'getApiKey',
     exportLearningTodayPdf: 'export-learning-today-pdf',
     getVideoServerPort: 'getVideoServerPort',
     prepareVideo: 'prepareVideo',
+    releaseVideoCache: 'releaseVideoCache',
     cleanupVideoCache: 'cleanupVideoCache',
     checkFileExists: 'checkFileExists',
     lookupWord: 'lookupWord',
@@ -84,10 +98,15 @@ export const IPC_CHANNELS = {
     findHighlight: 'findHighlight',
     updateHighlight: 'updateHighlight',
     deleteHighlight: 'deleteHighlight',
+    extractSentenceAudio: 'extractSentenceAudio',
+    saveSentence: 'saveSentence',
+    getSavedSentences: 'getSavedSentences',
+    readSentenceAudio: 'readSentenceAudio',
     getDueHighlights: 'getDueHighlights',
     submitReview: 'submitReview',
     getHighlightsStats: 'getHighlightsStats',
     getHighlightsDailyCount: 'getHighlightsDailyCount',
+    getDailyLearningStats: 'getDailyLearningStats',
     getTodayHighlights: 'getTodayHighlights',
     getHighlightsByDate: 'getHighlightsByDate',
     generateTTS: 'generateTTS',
@@ -208,11 +227,16 @@ export interface IpcClient {
   extractFrame: (videoPath: string, timestamp: number) => Promise<ExtractFrameResult>;
   getWatchTime: (videoId: string) => Promise<WatchTime>;
   updateWatchTime: (watchTimeData: WatchTimeUpdate) => void;
-  loadSubtitle: (subtitlePath: string) => void;
+  recordPlayback: (events: PlaybackEvent[]) => Promise<PlaybackResult>;
+  flushPlayback: (events: PlaybackEvent[]) => PlaybackResult;
+  getRecentVideos: () => Promise<RecentVideo[]>;
+  relocateVideoProgress: (oldPath: string, newPath: string) => Promise<RelocateVideoResult>;
+  findMatchingSubtitle: (videoPath: string) => Promise<string | null>;
+  loadSubtitle: (subtitlePath: string, videoPath?: string | null) => void;
   checkFileExists: (filePath: string) => Promise<boolean>;
 
-  performAIRequest: (requestData: unknown, apiUrl: string, apiKey: string) => Promise<PerformAIRequestResult>;
-  performAIStream: (requestData: unknown, apiUrl: string, apiKey: string) => Promise<{ success?: boolean; requestId?: string; error?: string }>;
+  performAIRequest: (requestData: unknown, apiUrl: string) => Promise<PerformAIRequestResult>;
+  performAIStream: (requestData: unknown, apiUrl: string) => Promise<{ success?: boolean; requestId?: string; error?: string }>;
   abortAIStream: (requestId: string) => Promise<AbortAIStreamResult>;
   transcribeVideo: (payload: TranscribeVideoPayload) => Promise<TranscribeVideoResult>;
   abortTranscribe: (requestId: string) => Promise<AbortTranscribeResult>;
@@ -225,15 +249,16 @@ export interface IpcClient {
   getVideoServerPort: () => Promise<number | null>;
   getVideoHttpUrl: (videoPath: string) => Promise<string>;
   prepareVideo: (filePath: string) => Promise<PrepareVideoResult>;
+  releaseVideoCache: (leaseId: string) => Promise<{ success?: boolean; error?: string }>;
   cleanupVideoCache: () => Promise<{ success?: boolean; error?: string }>;
 
   lookupWord: (word: string) => Promise<unknown>;
   getDictionaryStatus: () => Promise<DictionaryStatus>;
   selectDictionaryFile: () => Promise<SelectDictionaryResult>;
 
-  saveStudyPlan: (data: SaveStudyPlanPayload) => Promise<{ success?: boolean; error?: string }>;
+  saveStudyPlan: (data: SaveStudyPlanPayload) => Promise<SaveStudyPlanResult>;
   getCurrentStudyPlan: () => Promise<StudyPlanRow | null>;
-  updatePlanProgress: (progress: UpdatePlanProgressPayload) => Promise<{ success?: boolean; error?: string }>;
+  updatePlanProgress: (progress: UpdatePlanProgressPayload) => Promise<UpdatePlanProgressResult>;
 
   createHighlight: (data: CreateHighlightInput) => Promise<CreateHighlightResult>;
   getHighlights: (options: GetHighlightsOptions) => Promise<Highlight[] | { error: string }>;
@@ -241,10 +266,15 @@ export interface IpcClient {
   findHighlight: (options: { videoPath: string; text: string }) => Promise<Highlight | null | { error: string }>;
   updateHighlight: (options: { id: string } & Partial<Highlight>) => Promise<{ success?: boolean; error?: string }>;
   deleteHighlight: (options: { id: string }) => Promise<{ success?: boolean; error?: string }>;
+  extractSentenceAudio: (range: ExtractSentenceAudioInput) => Promise<ExtractSentenceAudioResult>;
+  saveSentence: (clip: SentenceClip) => Promise<SaveSentenceResult>;
+  getSavedSentences: () => Promise<SavedSentencesResult>;
+  readSentenceAudio: (id: string) => Promise<SentenceAudioResult>;
   getDueHighlights: (options: GetDueHighlightsOptions) => Promise<Highlight[] | { error: string }>;
   submitReview: (options: SubmitReviewOptions) => Promise<SubmitReviewResult>;
   getHighlightsStats: () => Promise<HighlightsStats>;
   getHighlightsDailyCount: (options: { days?: number }) => Promise<HighlightDailyCount[] | { error: string }>;
+  getDailyLearningStats: (options: DailyLearningStatsOptions) => Promise<DailyLearningStat[] | { error: string }>;
   getTodayHighlights: () => Promise<Highlight[] | { error: string }>;
   getHighlightsByDate: (date: string) => Promise<Highlight[] | { error: string }>;
 
@@ -284,13 +314,18 @@ export const ipcClient: IpcClient = {
     return invoke(IPC_CHANNELS.invoke.getWatchTime, { videoId });
   },
   updateWatchTime: (watchTimeData) => send(IPC_CHANNELS.send.updateWatchTime, watchTimeData),
-  loadSubtitle: (subtitlePath) => send(IPC_CHANNELS.send.loadSubtitle, { subtitlePath }),
+  recordPlayback: (events) => getElectronAPI().recordPlayback(events),
+  flushPlayback: (events) => getElectronAPI().flushPlayback(events),
+  getRecentVideos: () => invoke(IPC_CHANNELS.invoke.getRecentVideos),
+  relocateVideoProgress: (oldPath, newPath) => invoke(IPC_CHANNELS.invoke.relocateVideoProgress, { oldPath, newPath }),
+  findMatchingSubtitle: (videoPath) => invoke(IPC_CHANNELS.invoke.findMatchingSubtitle, videoPath),
+  loadSubtitle: (subtitlePath, videoPath) => send(IPC_CHANNELS.send.loadSubtitle, { subtitlePath, videoPath }),
   checkFileExists: (filePath) => invoke(IPC_CHANNELS.invoke.checkFileExists, filePath),
 
-  performAIRequest: (requestData, apiUrl, apiKey) =>
-    invoke(IPC_CHANNELS.invoke.performAIRequest, { requestData, apiUrl, apiKey }),
-  performAIStream: (requestData, apiUrl, apiKey) =>
-    invoke(IPC_CHANNELS.invoke.performAIStream, { requestData, apiUrl, apiKey }),
+  performAIRequest: (requestData, apiUrl) =>
+    invoke(IPC_CHANNELS.invoke.performAIRequest, { requestData, apiUrl }),
+  performAIStream: (requestData, apiUrl) =>
+    invoke(IPC_CHANNELS.invoke.performAIStream, { requestData, apiUrl }),
   abortAIStream: (requestId) => invoke(IPC_CHANNELS.invoke.abortAIStream, { requestId }),
   transcribeVideo: (payload) => invoke(IPC_CHANNELS.invoke.transcribeVideo, payload),
   abortTranscribe: (requestId) => invoke(IPC_CHANNELS.invoke.abortTranscribe, { requestId }),
@@ -321,6 +356,7 @@ export const ipcClient: IpcClient = {
     return api.getVideoHttpUrl(videoPath);
   },
   prepareVideo: (filePath) => invoke(IPC_CHANNELS.invoke.prepareVideo, filePath),
+  releaseVideoCache: (leaseId) => getElectronAPI().releaseVideoCache(leaseId),
   cleanupVideoCache: () => invoke(IPC_CHANNELS.invoke.cleanupVideoCache),
 
   lookupWord: (word) => invoke(IPC_CHANNELS.invoke.lookupWord, word),
@@ -337,10 +373,15 @@ export const ipcClient: IpcClient = {
   findHighlight: (options) => invoke(IPC_CHANNELS.invoke.findHighlight, options),
   updateHighlight: (options) => invoke(IPC_CHANNELS.invoke.updateHighlight, options),
   deleteHighlight: (options) => invoke(IPC_CHANNELS.invoke.deleteHighlight, options),
+  extractSentenceAudio: (range) => invoke(IPC_CHANNELS.invoke.extractSentenceAudio, range),
+  saveSentence: (clip) => invoke(IPC_CHANNELS.invoke.saveSentence, clip),
+  getSavedSentences: () => invoke(IPC_CHANNELS.invoke.getSavedSentences),
+  readSentenceAudio: (id) => invoke(IPC_CHANNELS.invoke.readSentenceAudio, { id }),
   getDueHighlights: (options) => invoke(IPC_CHANNELS.invoke.getDueHighlights, options),
   submitReview: (options) => invoke(IPC_CHANNELS.invoke.submitReview, options),
   getHighlightsStats: () => invoke(IPC_CHANNELS.invoke.getHighlightsStats),
   getHighlightsDailyCount: (options) => invoke(IPC_CHANNELS.invoke.getHighlightsDailyCount, options),
+  getDailyLearningStats: (options) => invoke(IPC_CHANNELS.invoke.getDailyLearningStats, options),
   getTodayHighlights: () => invoke(IPC_CHANNELS.invoke.getTodayHighlights),
   getHighlightsByDate: (date) => invoke(IPC_CHANNELS.invoke.getHighlightsByDate, { date }),
 

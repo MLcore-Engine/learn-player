@@ -1,8 +1,13 @@
 import React from 'react';
 import { Box, Tab, Tabs } from '@mui/material';
+import { HeadphonesOutlined, TranslateOutlined, StyleOutlined, BarChartOutlined, CalendarTodayOutlined, EventNoteOutlined } from '@mui/icons-material';
 
-// Tab 索引约定：0=解释, 1=复习, 2=统计, 3=计划, 4=总结, 5=故事
-const TABS = ['解释', '复习', '统计', '计划', '总结', '故事'] as const;
+export const SENTENCE_TAB = 6;
+const TABS = [
+  { value: SENTENCE_TAB, label: '单句', icon: HeadphonesOutlined }, { value: 0, label: '解释', icon: TranslateOutlined },
+  { value: 1, label: '复习', icon: StyleOutlined }, { value: 2, label: '统计', icon: BarChartOutlined },
+  { value: 3, label: '计划', icon: CalendarTodayOutlined }, { value: 4, label: '总结', icon: EventNoteOutlined }
+];
 
 export interface SidePanelTabsProps {
   panelTab: number;
@@ -15,20 +20,24 @@ const SidePanelTabs: React.FC<SidePanelTabsProps> = ({ panelTab, onChange }) => 
       borderBottom: 1,
       borderColor: 'divider',
       backgroundColor: 'background.paper',
-      flexShrink: 0
+      flexShrink: 0, px: 0.75, py: 0.75
     }}
   >
     <Tabs
       value={panelTab}
       onChange={onChange}
-      sx={{ minHeight: 'auto' }}
+      sx={{ minHeight: 'auto', '& .MuiTabs-indicator': { display: 'none' }, '& .MuiTabs-list': { gap: '2px' } }}
       variant="fullWidth"
     >
-      {TABS.map((label) => (
+      {TABS.map(({ label, value, icon: Icon }) => (
         <Tab
           key={label}
+          value={value}
           label={label}
-          sx={{ fontSize: '0.8rem', py: 1, minWidth: 0, px: 0.5, textTransform: 'none' }}
+          icon={<Icon sx={{ fontSize: 18 }} />}
+          disableRipple
+          sx={{ fontSize: '0.73rem', lineHeight: 1.2, minHeight: 48, minWidth: 0, px: 0.25, py: 0.5, borderRadius: '8px', textTransform: 'none',
+            color: 'text.secondary', '& .MuiTab-icon': { mb: '3px' }, '&.Mui-selected': { color: 'primary.dark', bgcolor: '#e2f2ee', fontWeight: 700 }, '&:hover': { bgcolor: '#eff4f4' } }}
         />
       ))}
     </Tabs>

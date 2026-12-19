@@ -1,4 +1,5 @@
 import { ipcClient } from './ipcClient';
+import type { ApiKeyResult } from '../types/ipc';
 
 export interface ResolveAiConfigOptions {
   apiKey?: string;
@@ -13,10 +14,12 @@ export interface ConfigSource {
 }
 
 export interface ResolvedAiConfig {
+  /** Electron 模式下恒为空；凭证始终留在主进程。 */
   apiKey: string;
   apiUrl: string;
   model: string;
   source: ConfigSource;
+  hasApiKey: boolean;
 }
 
 export const resolveAiConfig = async ({
@@ -25,26 +28,25 @@ export const resolveAiConfig = async ({
   model = '',
   requireApiKey = true
 }: ResolveAiConfigOptions = {}): Promise<ResolvedAiConfig> => {
-  let resolvedApiKey = apiKey;
-  let resolvedApiUrl = apiUrl;
+  const electronMode = ipcClient.isAvailable();
+  let resolvedApiKey = electronMode ? '' : apiKey;
+  let resolvedApiUrl = apiUrl || 'https://api.stepfun.com/v1/chat/completions';
   let source: ConfigSource = { apiKey: 'local', modelUrl: 'local' };
+  let hasApiKey = Boolean(resolvedApiKey);
 
-  if (ipcClient.isAvailable()) {
-    const response = (await ipcClient.getApiKey()) as (
-      | { apiKey?: string; modelUrl?: string; source?: ConfigSource; success?: boolean; error?: string }
-      | null
-    );
+  if (electronMode) {
+    const response = (await ipcClient.getApiKey()) as ApiKeyResult | null;
     if (response && response.success === false) {
       throw new Error(response.error || '获取API Key失败，请检查设置');
     }
     if (response) {
-      resolvedApiKey = response.apiKey || resolvedApiKey;
+      hasApiKey = response.hasApiKey === true;
       resolvedApiUrl = response.modelUrl || resolvedApiUrl;
       source = response.source || source;
     }
   }
 
-  if (requireApiKey && !resolvedApiKey) {
+  if (requireApiKey && !hasApiKey) {
     throw new Error('未设置API Key');
   }
 
@@ -52,7 +54,8 @@ export const resolveAiConfig = async ({
     apiKey: resolvedApiKey,
     apiUrl: resolvedApiUrl,
     model,
-    source
+    source,
+    hasApiKey
   };
 };
 

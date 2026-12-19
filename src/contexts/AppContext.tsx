@@ -4,7 +4,6 @@ import React, {
   useReducer,
   useRef,
   useMemo,
-  useEffect,
   type MutableRefObject,
   type ReactNode,
   type Dispatch
@@ -12,11 +11,11 @@ import React, {
 import type Player from 'video.js/dist/types/player';
 import {
   videoReducer,
-  timeStatsReducer,
   aiReducer,
   apiKeyReducer
 } from '../reducers';
-import { ipcClient } from '../services/ipcClient';
+import { usePlaybackAccounting } from '../hooks/usePlaybackAccounting';
+import type { PlaybackSource } from '../utils/playbackTracker';
 import type {
   VideoState,
   TimeStatsState,
@@ -45,21 +44,8 @@ export interface VideoContextValue extends VideoState, VideoActions {
 
 // ============ TimeStats ============
 
-export interface TimeStatsActions {
-  updateStats: (stats: Partial<TimeStatsState>) => void;
-  incrementSessionTime: (seconds?: number) => void;
-  incrementTotalTime: (seconds?: number) => void;
-  resetSessionTime: () => void;
-  startWatchTimer: (
-    videoPath: string,
-    videoRef: MutableRefObject<HTMLVideoElement | null>
-  ) => void;
-  stopWatchTimer: () => void;
-}
-
-export interface TimeStatsContextValue extends TimeStatsState, TimeStatsActions {
-  timeStatsRef: MutableRefObject<TimeStatsState>;
-  watchTimerRef: MutableRefObject<ReturnType<typeof setInterval> | null>;
+export interface TimeStatsContextValue extends TimeStatsState {
+  registerMedia: (media: HTMLMediaElement, source: PlaybackSource) => () => void;
 }
 
 // ============ AI ============
@@ -221,70 +207,8 @@ export const VideoProvider: React.FC<ProviderProps> = ({ children }) => {
 };
 
 export const TimeStatsProvider: React.FC<ProviderProps> = ({ children }) => {
-  const [state, dispatch] = useReducer(timeStatsReducer, {
-    totalTime: 0,
-    sessionTime: 0
-  });
-
-  const timeStatsRef = useRef<TimeStatsState>({ totalTime: 0, sessionTime: 0 });
-  const watchTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    timeStatsRef.current = state;
-  }, [state]);
-
-  const actions = useMemo<TimeStatsActions>(() => ({
-    updateStats: (stats) => {
-      dispatch({ type: 'UPDATE_STATS', payload: stats });
-    },
-    incrementSessionTime: (seconds = 60) => {
-      dispatch({ type: 'INCREMENT_SESSION_TIME', payload: seconds });
-    },
-    incrementTotalTime: (seconds = 60) => {
-      dispatch({ type: 'INCREMENT_TOTAL_TIME', payload: seconds });
-    },
-    resetSessionTime: () => {
-      dispatch({ type: 'RESET_SESSION_TIME' });
-    },
-    startWatchTimer: (videoPath, videoRef) => {
-      if (watchTimerRef.current || !videoPath || !videoRef.current) return;
-
-      watchTimerRef.current = setInterval(() => {
-        if (!videoRef.current) {
-          return;
-        }
-        const newTotal = timeStatsRef.current.totalTime + 60;
-        const newSession = timeStatsRef.current.sessionTime + 60;
-        const currentPosition = Math.floor(videoRef.current.currentTime);
-
-        if (ipcClient.isAvailable()) {
-          ipcClient.updateWatchTime({
-            videoId: videoPath,
-            deltaSeconds: 60,
-            currentPosition
-          });
-        }
-
-        dispatch({
-          type: 'UPDATE_STATS',
-          payload: { totalTime: newTotal, sessionTime: newSession }
-        });
-      }, 60000);
-    },
-    stopWatchTimer: () => {
-      if (watchTimerRef.current) {
-        clearInterval(watchTimerRef.current);
-        watchTimerRef.current = null;
-      }
-    }
-  }), []);
-
-  const value = useMemo(
-    () => ({ ...state, ...actions, timeStatsRef, watchTimerRef }),
-    [state, actions]
-  );
-
-  return <TimeStatsContext.Provider value={value}>{children}</TimeStatsContext.Provider>;
+  const accounting = usePlaybackAccounting();
+  return <TimeStatsContext.Provider value={accounting}>{children}</TimeStatsContext.Provider>;
 };
 
 export const AIProvider: React.FC<ProviderProps> = ({ children }) => {

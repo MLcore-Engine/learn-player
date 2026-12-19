@@ -1,5 +1,5 @@
 /**
- * ListeningControlBar 测试：渲染、A/B 点、单句/暂停高亮、循环次数、状态文案、
+ * ListeningControlBar 测试：渲染、A/B 点、单句提取/暂停高亮、循环次数、状态文案、
  * 快捷键触发与输入态/卸载规避。
  */
 import React from 'react';
@@ -14,6 +14,7 @@ const mockSetAPoint = jest.fn();
 const mockSetBPoint = jest.fn();
 const mockClearAB = jest.fn();
 const mockToggleSentenceLoop = jest.fn();
+const mockCaptureSentence = jest.fn();
 const mockToggleAutoPause = jest.fn();
 const mockCycleLoopCount = jest.fn();
 const mockPlaySegment = jest.fn();
@@ -63,6 +64,12 @@ jest.mock('../contexts/SubtitleContext', () => ({
 }));
 
 import ListeningControlBar, { formatListeningTime } from './ListeningControlBar';
+import { useListeningShortcuts } from '../hooks/useListeningShortcuts';
+
+const TestControls = ({ capturingSentence = false, showControls = true }) => {
+  useListeningShortcuts(mockCaptureSentence, capturingSentence);
+  return showControls ? <ListeningControlBar /> : null;
+};
 
 const createListening = (
   overrides: Partial<typeof mockListening> = {}
@@ -96,19 +103,18 @@ beforeEach(() => {
 
 describe('ListeningControlBar', () => {
   it('默认渲染：按钮齐全、B 点禁用、循环 ∞、显示快捷键提示', () => {
-    render(<ListeningControlBar />);
+    render(<TestControls />);
 
     expect(screen.getByRole('button', { name: '设置 A 点' })).toHaveTextContent('A 点');
     const bButton = screen.getByRole('button', { name: '设置 B 点' });
     expect(bButton).toHaveTextContent('B 点');
     expect(bButton).toBeDisabled();
 
-    expect(screen.getByRole('button', { name: '⟲ 单句' })).toBeEnabled();
     expect(screen.getByRole('button', { name: '⏸ 每句暂停' })).toBeEnabled();
     expect(screen.getByRole('button', { name: '循环 ∞' })).toBeEnabled();
 
     expect(screen.getByTestId('listening-status')).toHaveTextContent(
-      'A/B 设循环点 · S 单句 · D 每句暂停 · Esc 退出'
+      'A/B 设循环点 · S 提取单句 · D 每句暂停 · Esc 退出'
     );
   });
 
@@ -120,7 +126,7 @@ describe('ListeningControlBar', () => {
       loopCount: 3,
       loopsDone: 2
     });
-    render(<ListeningControlBar />);
+    render(<TestControls />);
 
     expect(screen.getByRole('button', { name: /重设 A 点/ })).toHaveTextContent('A 0:12.3');
     expect(screen.getByRole('button', { name: /重设 B 点/ })).toHaveTextContent('B 0:15.8');
@@ -138,60 +144,44 @@ describe('ListeningControlBar', () => {
       loopCount: 0,
       loopsDone: 2
     });
-    render(<ListeningControlBar />);
+    render(<TestControls />);
 
     expect(screen.getByTestId('listening-status')).toHaveTextContent(
       'A 0:12.3 → B 0:15.8 · 已循环 2'
     );
   });
 
-  it('单句模式高亮按钮并显示单句状态行', () => {
-    mockListening = createListening({
-      mode: 'sentence',
-      loopCount: 3,
-      loopsDone: 1
-    });
-    render(<ListeningControlBar />);
+  it('提取中禁用 S 快捷键', () => {
+    render(<TestControls capturingSentence showControls={false} />);
 
-    const sentenceButton = screen.getByRole('button', { name: '⟲ 单句' });
-    expect(sentenceButton).toHaveAttribute('aria-pressed', 'true');
-    expect(sentenceButton).toHaveStyle({ backgroundColor: '#1976d2' });
-    expect(screen.getByRole('button', { name: '⏸ 每句暂停' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    );
-    expect(screen.getByTestId('listening-status')).toHaveTextContent('单句循环 · 已循环 1/3');
+    fireEvent.keyDown(window, { key: 's' });
+    expect(mockCaptureSentence).not.toHaveBeenCalled();
   });
 
   it('每句暂停开启时高亮对应按钮', () => {
     mockListening = createListening({ autoPause: true });
-    render(<ListeningControlBar />);
+    render(<TestControls />);
 
     const pauseButton = screen.getByRole('button', { name: '⏸ 每句暂停' });
     expect(pauseButton).toHaveAttribute('aria-pressed', 'true');
-    expect(pauseButton).toHaveStyle({ backgroundColor: '#1976d2' });
-    expect(screen.getByRole('button', { name: '⟲ 单句' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    );
   });
 
   it('循环次数显示 ∞ / x3 / x5', () => {
-    const { rerender } = render(<ListeningControlBar />);
+    const { rerender } = render(<TestControls />);
     expect(screen.getByRole('button', { name: '循环 ∞' })).toBeInTheDocument();
 
     mockListening = createListening({ loopCount: 3 });
-    rerender(<ListeningControlBar />);
+    rerender(<TestControls />);
     expect(screen.getByRole('button', { name: '循环 x3' })).toBeInTheDocument();
 
     mockListening = createListening({ loopCount: 5 });
-    rerender(<ListeningControlBar />);
+    rerender(<TestControls />);
     expect(screen.getByRole('button', { name: '循环 x5' })).toBeInTheDocument();
   });
 
   it('点击按钮触发对应 action', () => {
     mockListening = createListening({ aPoint: 1.5 });
-    render(<ListeningControlBar />);
+    render(<TestControls />);
 
     fireEvent.click(screen.getByRole('button', { name: /重设 A 点/ }));
     expect(mockSetAPoint).toHaveBeenCalledTimes(1);
@@ -199,8 +189,8 @@ describe('ListeningControlBar', () => {
     fireEvent.click(screen.getByRole('button', { name: '设置 B 点' }));
     expect(mockSetBPoint).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: '⟲ 单句' }));
-    expect(mockToggleSentenceLoop).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '退出循环' }));
+    expect(mockExitAll).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: '⏸ 每句暂停' }));
     expect(mockToggleAutoPause).toHaveBeenCalledTimes(1);
@@ -210,7 +200,7 @@ describe('ListeningControlBar', () => {
   });
 
   it('未设 A 点时 B 点按钮禁用且点击不触发', () => {
-    render(<ListeningControlBar />);
+    render(<TestControls />);
 
     const bButton = screen.getByRole('button', { name: '设置 B 点' });
     expect(bButton).toBeDisabled();
@@ -218,9 +208,9 @@ describe('ListeningControlBar', () => {
     expect(mockSetBPoint).not.toHaveBeenCalled();
   });
 
-  it('快捷键 A/B/S/D/Esc 触发对应 action 且不调用 preventDefault', () => {
+  it('即使右侧精听面板未显示，全局快捷键仍触发对应 action', () => {
     mockListening = createListening({ aPoint: 1 });
-    render(<ListeningControlBar />);
+    render(<TestControls showControls={false} />);
 
     const keyDown = (key: string): KeyboardEvent => {
       const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
@@ -235,7 +225,8 @@ describe('ListeningControlBar', () => {
     expect(mockSetBPoint).toHaveBeenCalledTimes(1);
 
     keyDown('s');
-    expect(mockToggleSentenceLoop).toHaveBeenCalledTimes(1);
+    expect(mockCaptureSentence).toHaveBeenCalledTimes(1);
+    expect(mockToggleSentenceLoop).not.toHaveBeenCalled();
 
     keyDown('D');
     expect(mockToggleAutoPause).toHaveBeenCalledTimes(1);
@@ -252,7 +243,7 @@ describe('ListeningControlBar', () => {
         <div contentEditable suppressContentEditableWarning data-testid="editable">
           编辑区
         </div>
-        <ListeningControlBar />
+        <TestControls />
       </div>
     );
 
@@ -262,14 +253,14 @@ describe('ListeningControlBar', () => {
     expect(mockSetAPoint).not.toHaveBeenCalled();
 
     fireEvent.keyDown(screen.getByLabelText('文本域'), { key: 's' });
-    expect(mockToggleSentenceLoop).not.toHaveBeenCalled();
+    expect(mockCaptureSentence).not.toHaveBeenCalled();
 
     fireEvent.keyDown(screen.getByTestId('editable'), { key: 'd' });
     expect(mockToggleAutoPause).not.toHaveBeenCalled();
   });
 
   it('卸载后不再响应快捷键', () => {
-    const { unmount } = render(<ListeningControlBar />);
+    const { unmount } = render(<TestControls />);
     unmount();
 
     fireEvent.keyDown(window, { key: 'a' });
@@ -277,18 +268,18 @@ describe('ListeningControlBar', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
 
     expect(mockSetAPoint).not.toHaveBeenCalled();
-    expect(mockToggleSentenceLoop).not.toHaveBeenCalled();
+    expect(mockCaptureSentence).not.toHaveBeenCalled();
     expect(mockExitAll).not.toHaveBeenCalled();
   });
 
   it('无视频或未加载完成时整条禁用且快捷键不触发', () => {
     mockVideoPath = null;
-    render(<ListeningControlBar />);
+    render(<TestControls />);
 
     const buttons = screen.getAllByRole('button');
     buttons.forEach((button) => expect(button).toBeDisabled());
     expect(screen.getByTestId('listening-status')).toHaveTextContent(
-      'A/B 设循环点 · S 单句 · D 每句暂停 · Esc 退出'
+      'A/B 设循环点 · S 提取单句 · D 每句暂停 · Esc 退出'
     );
 
     fireEvent.keyDown(window, { key: 'a' });

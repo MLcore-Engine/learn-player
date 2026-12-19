@@ -10,6 +10,22 @@ import type {
 } from '../types/story';
 import { DEFAULT_CHAT_MODEL, DEFAULT_TTS_MODEL, DEFAULT_TTS_VOICE } from '../types/story';
 import { withReasoningEffort } from './reasoning';
+import { formatLocalDate, isValidDateKey } from '../utils/localDate';
+
+/** Format persisted story time in the user's local calendar without inventing legacy dates. */
+export const formatStoryCreatedDate = (createdAt: string | null | undefined): string => {
+  const raw = createdAt?.trim();
+  if (!raw) return '日期未知';
+  // Date-only legacy values already represent a calendar day, not a UTC instant.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return isValidDateKey(raw) ? raw : '日期未知';
+  // SQLite CURRENT_TIMESTAMP is UTC but omits the timezone designator. JavaScript
+  // otherwise parses "YYYY-MM-DD HH:mm:ss" as local time in some runtimes.
+  const normalized = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : raw;
+  const date = new Date(normalized);
+  return Number.isNaN(date.getTime()) ? '日期未知' : formatLocalDate(date);
+};
 
 export interface GenerateStoryTextOptions {
   words: string[];
@@ -170,7 +186,7 @@ const parseStoryJson = (text: string): { title?: string; body_en?: string; body_
 
 export const generateStoryText = async (opts: GenerateStoryTextOptions): Promise<GeneratedStoryText> => {
   if (!opts.words.length) throw new Error('请至少选择一个生词');
-  const { apiKey, apiUrl } = await resolveAiConfig({ requireApiKey: true });
+  const { apiUrl } = await resolveAiConfig({ requireApiKey: true });
   const { system, user } = buildPrompt(opts);
   const model = opts.model || DEFAULT_CHAT_MODEL;
   const requestData = withReasoningEffort(
@@ -275,7 +291,7 @@ export const generateStoryText = async (opts: GenerateStoryTextOptions): Promise
 
     (async () => {
       try {
-        const result = await ipcClient.performAIStream(requestData, apiUrl, apiKey);
+        const result = await ipcClient.performAIStream(requestData, apiUrl);
         if (!result || result.success !== true) {
           throw new Error(result?.error || '主进程 AI 流式请求失败');
         }
@@ -306,22 +322,21 @@ export interface GenerateAudioOptions {
 }
 
 export const generateAudio = async (opts: GenerateAudioOptions): Promise<GenerateTTSResult> => {
-  const { apiKey } = await resolveAiConfig({ requireApiKey: true });
+  await resolveAiConfig({ requireApiKey: true });
   return ipcClient.generateTTS({
     text: opts.text,
     voice: opts.voice || DEFAULT_TTS_VOICE,
     model: opts.model || DEFAULT_TTS_MODEL,
     speed: opts.speed ?? 1.0,
     instruction: opts.instruction,
-    apiKey,
     format: 'mp3'
   });
 };
 
-export const saveStory = async (payload: SaveStoryPayload): Promise<number | null> => {
+export const saveStory = async (payload: SaveStoryPayload): Promise<number> => {
   const r = await ipcClient.saveStory(payload);
-  if (r.error) throw new Error(r.error);
-  return r.id ?? null;
+  if (!r.success || r.id == null) throw new Error(r.error || '故事保存失败');
+  return r.id;
 };
 
 export const updateStoryAudio = async (
