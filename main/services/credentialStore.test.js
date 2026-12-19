@@ -105,9 +105,29 @@ describe('safeStorage credential migration', () => {
     expect(resolveAiConfig(store).apiKey).toBe('old-secret');
   });
 
-  it('clears both formats only on an explicit empty-key save', () => {
+  it('preserves the saved key when changing only the API URL or submitting a blank key', () => {
+    const store = makeStore();
+    saveApiKey(store, { apiKey: 'old-secret' });
+    const previous = store.get('safeStorageApiKey');
+    expect(saveApiKey(store, { modelUrl: 'https://example.test/v1/chat/completions' }).success).toBe(true);
+    expect(saveApiKey(store, { apiKey: '  ' }).success).toBe(true);
+    expect(store.get('safeStorageApiKey')).toBe(previous);
+    expect(resolveAiConfig(store)).toMatchObject({ apiKey: 'old-secret', modelUrl: 'https://example.test/v1/chat/completions' });
+  });
+
+  it('validates the new model URL before changing the saved key', () => {
+    const store = makeStore();
+    saveApiKey(store, { apiKey: 'old-secret' });
+    expect(() => saveApiKey(store, { apiKey: 'replacement', modelUrl: 'not a URL' })).toThrow('有效的 HTTP 或 HTTPS');
+    expect(resolveAiConfig(store).apiKey).toBe('old-secret');
+  });
+
+  it('clears both formats only on an explicit clear request', () => {
     const store = makeStore({ safeStorageApiKey: 'secure', encryptedApiKey: legacyEncrypt('legacy-secret') });
     expect(saveApiKey(store, { apiKey: '' }).success).toBe(true);
+    expect(store.get('safeStorageApiKey')).toBe('secure');
+    expect(store.get('encryptedApiKey')).toBeTruthy();
+    expect(saveApiKey(store, { clearApiKey: true }).success).toBe(true);
     expect(store.get('safeStorageApiKey')).toBeUndefined();
     expect(store.get('encryptedApiKey')).toBeUndefined();
   });

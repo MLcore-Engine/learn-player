@@ -158,18 +158,25 @@ function getApiKeyStatus(store) {
 }
 
 function saveApiKey(store, payload) {
-  const { apiKey, modelUrl } = typeof payload === 'string' ? { apiKey: payload } : (payload || {});
+  const { apiKey, modelUrl, clearApiKey } = typeof payload === 'string' ? { apiKey: payload } : (payload || {});
   if (apiKey !== undefined && apiKey !== null && typeof apiKey !== 'string') {
     throw new Error('API Key 必须是字符串');
   }
   const nextKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  const normalizedModelUrl = typeof modelUrl === 'string' ? normalizeModelUrl(modelUrl) : undefined;
+  if (typeof modelUrl === 'string' && modelUrl.trim() && !normalizedModelUrl) {
+    throw new Error('请输入有效的 HTTP 或 HTTPS API 地址');
+  }
+  if (clearApiKey === true && nextKey) {
+    throw new Error('不能同时更新和清除 API Key');
+  }
   let warning = null;
 
-  if (!nextKey) {
-    // This is the explicit user action "leave empty and save to clear".
+  if (clearApiKey === true) {
+    // Clearing credentials requires a separate, explicit user action.
     store.delete(SAFE_STORAGE_KEY);
     store.delete(LEGACY_STORAGE_KEY);
-  } else {
+  } else if (nextKey) {
     const encrypted = encryptSafe(nextKey);
     const previous = store.get(SAFE_STORAGE_KEY);
     try {
@@ -188,8 +195,7 @@ function saveApiKey(store, payload) {
     }
   }
 
-  if (typeof modelUrl === 'string') {
-    const normalizedModelUrl = normalizeModelUrl(modelUrl);
+  if (normalizedModelUrl !== undefined) {
     if (normalizedModelUrl) store.set('modelUrl', normalizedModelUrl);
     else store.delete('modelUrl');
   }

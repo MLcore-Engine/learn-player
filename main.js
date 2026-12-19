@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, protocol, shell, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -21,8 +21,8 @@ const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 const { registerIpcHandlers } = require('./main/ipc');
 const { startVideoServer } = require('./main/services/videoServer');
-const { authorizeMediaPath } = require('./main/services/mediaAccess');
-const { isTrustedAppUrl } = require('./main/services/ipcSecurity');
+const { isTrustedAppUrl, isTrustedIpc } = require('./main/services/ipcSecurity');
+const { buildMenuTemplate, syncMenuState } = require('./main/appMenu');
 
 // 注册为安全协议，支持流媒体加载
 protocol.registerSchemesAsPrivileged([{ scheme: 'lep', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } }]);
@@ -109,6 +109,14 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: t
 
 // 应用启动时创建窗口
 app.whenReady().then(async () => {
+  if (process.platform === 'darwin' && app.dock) {
+    const dockIconPath = app.isPackaged
+      ? path.join(process.resourcesPath, 'assets', 'lep-icon-1024.png')
+      : path.join(__dirname, 'assets', 'lep-icon-1024.png');
+    const dockIcon = nativeImage.createFromPath(dockIconPath);
+    if (!dockIcon.isEmpty()) app.dock.setIcon(dockIcon);
+  }
+
   // 确保数据目录存在
   if (!fs.existsSync(DATA_PATH)) {
     fs.mkdirSync(DATA_PATH, { recursive: true });
@@ -156,6 +164,7 @@ app.whenReady().then(async () => {
     height: 800,
     minWidth: 1200,
     minHeight: 600,
+    title: 'LEP',
     icon: iconPath, // 你的图标路径
     webPreferences: {
       nodeIntegration: false,
@@ -227,171 +236,80 @@ app.whenReady().then(async () => {
     console.log('窗口已关闭');
     mainWindow = null;
     state.mainWindow = null;
+    syncMenuState(Menu.getApplicationMenu());
   });
 
 
-  // 打开视频文件函数
-  async function openVideoFile() {
-    if (!mainWindow) return null;
-    
+  const sendMenuCommand = command => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('menuCommand', command);
+    }
+  };
+  const openSettings = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('openApiKeySettings');
+    }
+  };
+  const showMessage = options => mainWindow && !mainWindow.isDestroyed()
+    ? dialog.showMessageBox(mainWindow, options)
+    : dialog.showMessageBox(options);
+  const releasePage = 'https://github.com/MLcore-Engine/learn-player/releases/latest';
+  const openLink = async url => {
+    try { await shell.openExternal(url); }
+    catch (error) {
+      log.warn('打开链接失败:', error.message);
+      await showMessage({ type: 'warning', title: '打开链接失败', message: '无法打开网页，请检查系统浏览器设置。', buttons: ['确定'] });
+    }
+  };
+  let checkingUpdate = false;
+  const checkUpdate = async () => {
+    if (checkingUpdate) return;
+    checkingUpdate = true;
     try {
-      const result = await dialog.showOpenDialog(mainWindow, {
-        defaultPath: store.get('lastVideoDir') || app.getPath('videos'),
-        properties: ['openFile'],
-        filters: [
-          { name: '视频文件', extensions: ['mp4', 'mkv', 'avi', 'mov', 'webm', 'flv', 'wmv', 'ts', 'm4v'] }
-        ]
-      });
-      
-      console.log('【主进程】文件选择结果:', result);
-      
-      if (!result.canceled && result.filePaths.length > 0) {
-        const videoPath = result.filePaths[0];
-        try {
-          await authorizeMediaPath(videoPath, mainWindow.webContents);
-        } catch (error) {
-          console.warn('【主进程】所选视频未获授权:', error.message);
-          return null;
-        }
-        store.set('lastVideoDir', path.dirname(videoPath));
-        const videoName = path.basename(videoPath);
-        
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          
-          mainWindow.webContents.send('videoSelectedFromMenu', { 
-            success: true, 
-            path: videoPath, 
-            name: videoName 
-          });
-        } else {
-          console.warn('【主进程】尝试发送 videoSelectedFromMenu 时 mainWindow 不可用');
-        }
-        return videoPath;
+      const result = await autoUpdater.checkForUpdates();
+      if (result?.isUpdateAvailable) {
+        const choice = await showMessage({
+          type: 'info', title: '检查更新', message: `发现新版本 ${result.updateInfo.version}`,
+          detail: `当前版本 ${app.getVersion()}`, buttons: ['前往下载', '稍后'], cancelId: 1
+        });
+        if (choice.response === 0) await openLink(releasePage);
+      } else if (result) {
+        await showMessage({ type: 'info', title: '检查更新', message: '暂无可用更新', detail: `当前版本 ${app.getVersion()}`, buttons: ['确定'] });
       } else {
-        
-        return null;
+        const choice = await showMessage({ type: 'info', title: '检查更新', message: '当前运行环境不支持在线更新检查', buttons: ['查看发布版本', '关闭'], cancelId: 1 });
+        if (choice.response === 0) await openLink(releasePage);
       }
     } catch (error) {
-      console.error('【主进程】文件选择对话框出错:', error);
-      return null;
+      log.warn('手动检查更新失败:', error.message);
+      const choice = await showMessage({ type: 'warning', title: '检查更新', message: '暂时无法检查更新，请检查网络连接。', buttons: ['查看发布版本', '关闭'], cancelId: 1 });
+      if (choice.response === 0) await openLink(releasePage);
+    } finally {
+      checkingUpdate = false;
     }
-  }
-  // 定义加载字幕菜单项使用的函数
-  async function loadSubtitle() {
-    if (!mainWindow) return;
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-      defaultPath: store.get('lastVideoDir') || app.getPath('videos'),
-      properties: ['openFile'],
-      // 只列真正支持的格式：底层 subtitle 包仅支持 SRT / VTT
-      filters: [{ name: '字幕文件', extensions: ['srt', 'vtt'] }]
-    });
-    if (canceled || filePaths.length === 0) return;
-    // 调用现有的 loadSubtitle 事件处理逻辑
-    ipcMain.emit('loadSubtitle', null, { videoPath: null, subtitlePath: filePaths[0] });
-  }
-
-  // 在应用就绪后创建菜单前，添加平台判断
-  const isMac = process.platform === 'darwin';
-
-  // --- 定义最终的菜单模板 ---
-  const finalMenuTemplate = [
-    ...(isMac ? [{
-      label: app.name,
-      submenu: [
-        { role: 'about' },
-        { type: 'separator' },
-        { role: 'services' }, // 典型的 macOS 服务菜单
-        { type: 'separator' },
-        { role: 'hide' },
-        { role: 'hideOthers' },
-        { role: 'unhide' },
-        { type: 'separator' },
-        { role: 'quit' }
-      ]
-    }] : []),
-    {
-      label: '文件', 
-      submenu: [
-        {
-          label: '打开视频...',
-          accelerator: 'CmdOrCtrl+O',
-          click: async () => {
-            await openVideoFile(); // 确保 openVideoFile 函数存在并正确工作
-          }
-        },
-        {
-          label: '加载字幕', // 确保 loadSubtitle 函数存在
-          accelerator: 'CmdOrCtrl+L',
-          click: async () => {
-            await loadSubtitle(); // 你的加载字幕逻辑
-          }
-        },
-        { type: 'separator' },
-        { // <--- 这是新的 API Key 设置菜单项
-          label: '设置 API Key...',
-          accelerator: 'CmdOrCtrl+Shift+A', // 可以给一个不同的快捷键
-          click: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              
-              mainWindow.webContents.send('openApiKeySettings');
-            } else {
-              console.error('【主进程】尝试发送 openApiKeySettings 时 mainWindow 不可用');
-            }
-          }
-        },
-        ...(isMac ? [] : [{ type: 'separator' } , { role: 'quit' }]) // Windows/Linux 的退出
-      ]
-    },
-    {
-      label: '编辑',
-      submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
-        { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'selectAll' }
-      ]
-    },
-    {
-      label: '视图',
-      submenu: [
-        { role: 'reload' },
-        { role: 'forceReload' },
-        { role: 'toggleDevTools' },
-        { type: 'separator' },
-        { role: 'resetZoom' },
-        { role: 'zoomIn' },
-        { role: 'zoomOut' },
-        { type: 'separator' },
-        { role: 'togglefullscreen' }
-      ]
-    },
-    {
-      label: '窗口',
-      submenu: [
-        { role: 'minimize' },
-        { role: 'zoom' },
-        { role: 'close' }
-      ]
-    },
-    {
-      role: 'help',
-      submenu: [
-        {
-          label: 'Learn More',
-          click: async () => {
-            const { shell } = require('electron');
-            await shell.openExternal('https://mlcore-engine.uk');
-          }
-        }
-      ]
-    }
-  ];
-
-  const menu = Menu.buildFromTemplate(finalMenuTemplate);
+  };
+  const menu = Menu.buildFromTemplate(buildMenuTemplate({
+    platform: process.platform,
+    appName: app.name,
+    onCommand: sendMenuCommand,
+    onSettings: openSettings,
+    onAbout: () => void showMessage({
+      type: 'info', title: '关于 LEP', message: 'LEP · 英语学习播放器',
+      detail: `版本 ${app.getVersion()}\n视频精听、词句解释与复习学习`, buttons: ['关闭']
+    }),
+    onUpdate: () => void checkUpdate(),
+    onHelp: () => void openLink('https://github.com/MLcore-Engine/learn-player#readme'),
+    onFeedback: () => void openLink('https://github.com/MLcore-Engine/learn-player/issues')
+  }));
   Menu.setApplicationMenu(menu);
+  ipcMain.on('menuStateChanged', (event, payload) => {
+    if (!isTrustedIpc(event, mainWindow)) return;
+    syncMenuState(menu, {
+      hasVideo: payload?.hasVideo === true,
+      isLoaded: payload?.isLoaded === true,
+      settingsOpen: payload?.settingsOpen === true,
+      capturing: payload?.capturing === true
+    });
+  });
 
   // 检查更新(仅在生产环境)
   //

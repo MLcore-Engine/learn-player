@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import 'video.js/dist/video-js.css';
 import { AppProviders, VideoProviders, AIProviders } from './providers';
 import VideoContainer from './containers/VideoContainer';
@@ -26,7 +26,8 @@ const AppContent: React.FC = () => {
     setApiKey,
     setModelUrl,
     setShowInput: setShowApiKeyInput,
-    saveApiKey
+    saveApiKey,
+    fetchApiKey
   } = useApiKey();
 
   const { selectVideo } = useElectronIPC();
@@ -39,7 +40,12 @@ const AppContent: React.FC = () => {
     setPanelTab(SENTENCE_TAB);
     void capture();
   }, [capture]);
-  useListeningShortcuts(handleCaptureSentence, Boolean(sentenceStudy.busy));
+  useListeningShortcuts({
+    onSelectVideo: selectVideo,
+    onCaptureSentence: handleCaptureSentence,
+    capturingSentence: Boolean(sentenceStudy.busy),
+    enabled: !showApiKeyInput
+  });
 
   const handlePlayerReady = useCallback((_player: Player, info?: PlayerReadyInfo): void => {
     if (info && typeof info.hasExternalSubtitles === 'boolean') {
@@ -56,7 +62,11 @@ const AppContent: React.FC = () => {
     onApiKeyChange: setApiKey,
     onModelUrlChange: setModelUrl,
     onSave: saveApiKey,
-    onCancel: () => setShowApiKeyInput(false)
+    onRefresh: fetchApiKey,
+    onCancel: () => {
+      setApiKey('');
+      setShowApiKeyInput(false);
+    }
   };
 
   return (
@@ -90,10 +100,6 @@ const AppContent: React.FC = () => {
  * 应用根组件 —— 提供所有 Provider 上下文
  */
 const App: React.FC = () => {
-  useEffect(() => {
-    document.title = 'lep';
-  }, []);
-
   return (
     <ErrorBoundary>
       <AppProviders>

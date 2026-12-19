@@ -108,8 +108,26 @@ export interface RecentVideo {
 export type RelocateVideoResult = { success: true; lastPosition: number } | { success: false; error: string };
 
 export interface SaveApiKeyPayload {
-  apiKey: string;
-  modelUrl: string;
+  apiKey?: string;
+  modelUrl?: string;
+  clearApiKey?: boolean;
+}
+
+export interface SaveApiKeyResult {
+  success?: boolean;
+  error?: string;
+  warning?: string | null;
+}
+
+export type MenuCommand = 'openVideo' | 'loadSubtitle' | 'closeVideo'
+  | 'togglePlayback' | 'seekBackward' | 'seekForward' | 'captureSentence'
+  | 'setAPoint' | 'setBPoint' | 'toggleAutoPause' | 'exitListening';
+
+export interface MenuState {
+  hasVideo: boolean;
+  isLoaded: boolean;
+  settingsOpen: boolean;
+  capturing: boolean;
 }
 
 /** getApiKey handler 只返回配置状态，绝不返回明文凭证。 */
@@ -243,7 +261,7 @@ export interface ElectronAPI {
   platform: NodeJS.Platform;
 
   // API Key
-  saveApiKey: (payload: SaveApiKeyPayload) => Promise<{ success?: boolean; error?: string }>;
+  saveApiKey: (payload: SaveApiKeyPayload) => Promise<SaveApiKeyResult>;
   getApiKey: () => Promise<ApiKeyResult | null>;
 
   // 文件/视频选择

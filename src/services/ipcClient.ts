@@ -17,6 +17,9 @@ import type {
   RecentVideo,
   RelocateVideoResult,
   SaveApiKeyPayload,
+  SaveApiKeyResult,
+  MenuCommand,
+  MenuState,
   ApiKeyResult,
   PerformAIRequestResult,
   AbortAIStreamResult,
@@ -120,7 +123,8 @@ export const IPC_CHANNELS = {
   },
   send: {
     updateWatchTime: 'updateWatchTime',
-    loadSubtitle: 'loadSubtitle'
+    loadSubtitle: 'loadSubtitle',
+    menuStateChanged: 'menuStateChanged'
   },
   receive: {
     watchTime: 'watchTime',
@@ -130,6 +134,7 @@ export const IPC_CHANNELS = {
     subtitleLoaded: 'subtitleLoaded',
     videoSelectedFromMenu: 'videoSelectedFromMenu',
     openApiKeySettings: 'openApiKeySettings',
+    menuCommand: 'menuCommand',
     updateAvailable: 'update-available',
     updateDownloaded: 'update-downloaded',
     watchTimeUpdated: 'watchTimeUpdated',
@@ -216,6 +221,8 @@ export interface IpcClient {
   onVideoSelectedFromMenu: (listener: IpcListener) => () => void;
   onSubtitleLoaded: (listener: IpcListener) => () => void;
   onOpenApiKeySettings: (listener: IpcListener) => () => void;
+  onMenuCommand: (listener: (command: MenuCommand) => void) => () => void;
+  setMenuState: (state: MenuState) => void;
   onAiStream: (listener: IpcListener) => () => void;
   onAsrProgress: (listener: (payload: AsrProgressPayload) => void) => () => void;
   onConversionProgress: (listener: IpcListener) => () => void;
@@ -242,7 +249,7 @@ export interface IpcClient {
   abortTranscribe: (requestId: string) => Promise<AbortTranscribeResult>;
 
   getApiKey: () => Promise<ApiKeyResult | null>;
-  saveApiKey: (payload: SaveApiKeyPayload) => Promise<{ success?: boolean; error?: string }>;
+  saveApiKey: (payload: SaveApiKeyPayload) => Promise<SaveApiKeyResult>;
 
   exportLearningTodayPdf: (payload: ExportPdfPayload) => Promise<ExportPdfResult>;
 
@@ -294,6 +301,8 @@ export const ipcClient: IpcClient = {
   onVideoSelectedFromMenu: (listener) => on(IPC_CHANNELS.receive.videoSelectedFromMenu, listener),
   onSubtitleLoaded: (listener) => on(IPC_CHANNELS.receive.subtitleLoaded, listener),
   onOpenApiKeySettings: (listener) => on(IPC_CHANNELS.receive.openApiKeySettings, listener),
+  onMenuCommand: (listener) => on(IPC_CHANNELS.receive.menuCommand, (command) => listener(command as MenuCommand)),
+  setMenuState: (state) => send(IPC_CHANNELS.send.menuStateChanged, state),
   onAiStream: (listener) => on(IPC_CHANNELS.receive.aiStream, listener),
   onAsrProgress: (listener) => on(IPC_CHANNELS.receive.asrProgress, (payload) => listener(payload as AsrProgressPayload)),
   onConversionProgress: (listener) => on(IPC_CHANNELS.receive.conversionProgress, listener),

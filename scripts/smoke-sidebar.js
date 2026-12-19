@@ -1,6 +1,6 @@
 // Run with Electron against a packaged app.asar. All writes use a temporary profile.
 // Usage: node_modules/.bin/electron scripts/smoke-sidebar.js /path/to/app.asar [database-snapshot]
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow, dialog, Menu } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -58,6 +58,19 @@ async function run() {
     if (!snapshot && details.level === 'error') console.error('Renderer:', details.message);
   });
   await waitFor(() => evaluate(`document.querySelectorAll('[role=tab]').length === 6`), 'sidebar tabs', 15000);
+
+  const menu = Menu.getApplicationMenu();
+  assert.deepEqual(menu.items.map(item => item.label), [
+    ...(process.platform === 'darwin' ? ['LEP'] : []), '文件', '编辑', '播放', '视图', '窗口', '帮助'
+  ]);
+  const menuItem = id => menu.getMenuItemById(id);
+  const clickMenuItem = id => {
+    const item = menuItem(id);
+    assert.ok(item?.enabled, `Missing or disabled native menu item ${id}`);
+    item.click(item, window, {});
+  };
+  assert.equal(menuItem('capture-sentence').enabled, false);
+  assert.equal(menuItem('close-video').enabled, false);
 
   const selectTab = label => evaluate(`(() => {
     const tab = [...document.querySelectorAll('[role=tab]')].find(node => node.textContent.trim() === ${JSON.stringify(label)});
@@ -129,6 +142,34 @@ async function run() {
     return;
   }
 
+  // Exercise the settings dialog from the native menu event using only the
+  // isolated profile. Updating the endpoint must not modify credential state.
+  const originalConfig = await invoke('getApiKey');
+  clickMenuItem('ai-settings');
+  await expectText('AI 服务设置');
+  await waitFor(() => evaluate(`document.querySelector('#api-settings-url') && !document.querySelector('#api-settings-url').disabled`), 'settings loaded');
+  if (process.env.LEP_SETTINGS_SCREENSHOT) {
+    await waitFor(() => evaluate(`Number(getComputedStyle(document.querySelector('.MuiDialog-container')).opacity) >= 0.99`), 'settings opening animation');
+    await delay(150);
+    const screenshot = await window.webContents.capturePage();
+    fs.writeFileSync(process.env.LEP_SETTINGS_SCREENSHOT, screenshot.toPNG());
+  }
+  const testEndpoint = 'https://example.test/v1/chat/completions';
+  await evaluate(`(() => { const input = document.querySelector('#api-settings-url'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(testEndpoint)}); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await clickButton('保存设置');
+  await expectText('设置已保存。');
+  await delay(1100);
+  const updatedConfig = await invoke('getApiKey');
+  assert.equal(updatedConfig.modelUrl, testEndpoint);
+  assert.equal(updatedConfig.hasApiKey, originalConfig.hasApiKey);
+  await clickButton('恢复默认');
+  await clickButton('保存设置');
+  await expectText('设置已保存。');
+  await clickButton('关闭设置');
+  await waitFor(() => evaluate(`!document.querySelector('[role=dialog]')`), 'settings closed');
+  await waitFor(() => menuItem('open-video').enabled, 'file menu re-enabled');
+  console.log('PASS API settings dialog, URL-only save, and credential preservation');
+
   await visitAll([
     ['复习', '今日没有需要复习的卡片'],
     ['统计', '掌握度分布'],
@@ -195,7 +236,7 @@ async function run() {
 
   // Check the production IPC and HTTP server using a disposable local clip.
   const clipPath = path.join(profile, 'smoke-clip.mp4');
-  const generated = spawnSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=160x90:r=24', '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'faststart', clipPath]);
+  const generated = spawnSync(ffmpegPath, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=160x90:r=24', '-t', '12', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'faststart', clipPath]);
   assert.equal(generated.status, 0, generated.stderr?.toString());
   const port = await invoke('getVideoServerPort');
   assert.ok(port, 'video server port');
@@ -205,8 +246,14 @@ async function run() {
   const originalOpen = dialog.showOpenDialog;
   try {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [clipPath] });
-    await clickButton('选择视频文件');
+    clickMenuItem('open-video');
     await waitFor(() => evaluate(`Array.from(document.querySelectorAll('video')).some(video => video.readyState >= 1 && video.duration > 0)`), 'selected media loaded', 15000);
+    await waitFor(() => menuItem('toggle-playback').enabled, 'playback menu enabled');
+    const subtitlePath = path.join(profile, 'manual-menu.srt');
+    fs.writeFileSync(subtitlePath, '1\n00:00:01,000 --> 00:00:05,000\nMenu smoke subtitle\n');
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [subtitlePath] });
+    clickMenuItem('load-subtitle');
+    await waitFor(() => evaluate(`Array.from(document.querySelector('video').textTracks).some(track => track.cues && Array.from(track.cues).some(cue => cue.text === 'Menu smoke subtitle'))`), 'subtitle loaded from native menu');
   } finally {
     dialog.showOpenDialog = originalOpen;
   }
@@ -216,6 +263,16 @@ async function run() {
   assert.equal(range.status, 206);
   assert.equal((await range.arrayBuffer()).byteLength, 8);
   console.log('PASS media selection, token authorization, and HTTP Range');
+  await evaluate(`(() => { const video = document.querySelector('video'); video.pause(); video.currentTime = 2; })()`);
+  clickMenuItem('toggle-playback');
+  await waitFor(() => evaluate(`!document.querySelector('video').paused`), 'native menu playback');
+  clickMenuItem('toggle-playback');
+  await waitFor(() => evaluate(`document.querySelector('video').paused`), 'native menu pause');
+  clickMenuItem('seek-forward');
+  await waitFor(() => evaluate(`document.querySelector('video').currentTime > 6`), 'native menu seek forward');
+  clickMenuItem('seek-backward');
+  await waitFor(() => evaluate(`document.querySelector('video').currentTime < 4`), 'native menu seek backward');
+  console.log('PASS localized native menu actions, playback and subtitles');
 
   const remuxPath = path.join(profile, 'smoke-remux.mkv');
   const audioPath = path.join(profile, 'smoke-audio-only.mkv');
@@ -260,6 +317,9 @@ async function run() {
   } finally {
     dialog.showOpenDialog = originalOpen;
   }
+  clickMenuItem('close-video');
+  await expectText('选择视频文件');
+  await waitFor(() => !menuItem('toggle-playback').enabled && !menuItem('close-video').enabled, 'playback and close disabled after closing video');
   console.log('All sidebar navigation smoke checks passed.');
 }
 

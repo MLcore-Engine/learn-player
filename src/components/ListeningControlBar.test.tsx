@@ -19,6 +19,9 @@ const mockToggleAutoPause = jest.fn();
 const mockCycleLoopCount = jest.fn();
 const mockPlaySegment = jest.fn();
 const mockExitAll = jest.fn();
+const mockPlayerRef = { current: null };
+const mockSetVideoPath = jest.fn();
+const mockSelectVideo = jest.fn().mockResolvedValue({ success: true });
 
 let mockListening: {
   mode: MockListeningMode;
@@ -44,7 +47,7 @@ let mockSubtitles: Array<{ start: number; end: number; text: string }> = [
 ];
 
 jest.mock('../contexts/AppContext', () => ({
-  useVideo: () => ({ videoPath: mockVideoPath, isLoaded: mockIsLoaded })
+  useVideo: () => ({ videoPath: mockVideoPath, isLoaded: mockIsLoaded, playerRef: mockPlayerRef, setVideoPath: mockSetVideoPath })
 }));
 
 jest.mock('../contexts/ListeningContext', () => ({
@@ -67,7 +70,7 @@ import ListeningControlBar, { formatListeningTime } from './ListeningControlBar'
 import { useListeningShortcuts } from '../hooks/useListeningShortcuts';
 
 const TestControls = ({ capturingSentence = false, showControls = true }) => {
-  useListeningShortcuts(mockCaptureSentence, capturingSentence);
+  useListeningShortcuts({ onSelectVideo: mockSelectVideo, onCaptureSentence: mockCaptureSentence, capturingSentence, enabled: true });
   return showControls ? <ListeningControlBar /> : null;
 };
 
