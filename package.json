@@ -142,6 +142,12 @@
         "portable"
       ]
     },
+    "nsis": {
+      "artifactName": "LEP-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "LEP-${version}.${ext}"
+    },
     "linux": {
       "icon": "assets/icon-512.png",
       "target": [

@@ -101,7 +101,7 @@
 | 平台 | 文件 |
 |---|---|
 | macOS（Apple Silicon / M1/M2/M3/M4） | `LEP-*-arm64.dmg` |
-| macOS（Intel） | `LEP-*-x64.dmg` |
+| macOS（Intel） | `LEP-<版本号>.dmg` |
 | Windows 10/11 (x64) | `LEP-Setup-*.exe` |
 
 安装包内置对应平台的 FFmpeg，播放和视频格式转换无需另外安装 FFmpeg 或 ffprobe。各平台的安装包以 Releases 页实际提供的资产为准。
@@ -212,7 +212,7 @@ npm run build:win    # Windows（需在 Windows 上执行）
 
 - 推一个 `v*` 开头的 tag，会在 3 个 Runner 上并行打包并自动创建 GitHub Release：
   - `macos-latest` → `LEP-*-arm64.dmg`（Apple Silicon）
-  - `macos-15-intel` → `LEP-*-x64.dmg`（Intel Mac）
+  - `macos-15-intel` → `LEP-<版本号>.dmg`（Intel Mac）
   - `windows-latest` → `LEP-Setup-*.exe`
 - 也可以在 Actions 页手动触发（`workflow_dispatch`）。
 

@@ -14,8 +14,9 @@
 | 平台 | 安装包 |
 | --- | --- |
 | macOS Apple Silicon | `LEP-1.3.0-arm64.dmg` |
-| macOS Intel | `LEP-1.3.0-x64.dmg` |
-| Windows x64 | `LEP Setup 1.3.0.exe` |
+| macOS Intel | `LEP-1.3.0.dmg` |
+| Windows x64 安装版 | `LEP-Setup-1.3.0.exe` |
+| Windows x64 便携版 | `LEP.1.3.0.exe` |
 
 安装包包含对应平台的 FFmpeg，播放及格式转换无需额外安装 FFmpeg 或 ffprobe。AI 解释、语音识别和配音需要网络及已配置的 StepFun API Key。
 
@@ -25,4 +26,4 @@
 
 - macOS ARM64 完整原生回归：60 个套件、442 项测试通过。
 - 桌面验证覆盖复习、计划、故事、媒体授权、直接播放、无损封装、仅转音频、完整转码及缓存复用。
-- Windows 和 Intel Mac 构建由发布工作流生成。
+- GitHub Actions 三平台构建及发布均已通过；Windows 和 Intel Mac 尚未进行本机实机运行测试。
