@@ -1,6 +1,10 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useVideo } from '../contexts/AppContext';
 import { ipcClient } from '../services/ipcClient';
+import {
+  applySubtitleLanguageMode,
+  type SubtitleLanguageMode
+} from '../utils/subtitleLanguage';
 
 // 字幕条目的最小形态。主进程 loadSubtitle 已把 subtitle.parseSync 的原始输出
 // （毫秒、嵌套在 data 里）归一化为扁平结构：start/end 为秒，已过滤非法项并按 start 升序。
@@ -29,12 +33,25 @@ export interface UseSubtitleResult {
   error: string | null;
   selectAndLoadSubtitle: () => Promise<boolean>;
   loadSubtitle: (subtitlePath: string) => void;
+  languageMode: SubtitleLanguageMode;
+  setLanguageMode: (mode: SubtitleLanguageMode) => void;
 }
+
+const SUBTITLE_LANGUAGE_STORAGE_KEY = 'lep.subtitleLanguageMode';
+
+const readLanguageMode = (): SubtitleLanguageMode => {
+  try {
+    return localStorage.getItem(SUBTITLE_LANGUAGE_STORAGE_KEY) === 'bilingual' ? 'bilingual' : 'english';
+  } catch {
+    return 'english';
+  }
+};
 
 export const useSubtitle = (): UseSubtitleResult => {
   const [loaded, setLoaded] = useState<{ videoPath: string | null; cues: SubtitleCue[] } | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [languageMode, setLanguageModeState] = useState<SubtitleLanguageMode>(readLanguageMode);
 
   const { videoPath } = useVideo();
   const videoPathRef = useRef(videoPath);
@@ -42,7 +59,18 @@ export const useSubtitle = (): UseSubtitleResult => {
   const loadedRef = useRef(loaded);
   loadedRef.current = loaded;
   const autoRequestRef = useRef(0);
-  const subtitles = loaded && (loaded.videoPath === videoPath || loaded.videoPath === null) ? loaded.cues : EMPTY_SUBTITLES;
+  const loadedCues = loaded && (loaded.videoPath === videoPath || loaded.videoPath === null) ? loaded.cues : EMPTY_SUBTITLES;
+  const subtitles = useMemo(
+    () => applySubtitleLanguageMode(loadedCues, languageMode),
+    [loadedCues, languageMode]
+  );
+
+  const setLanguageMode = useCallback((mode: SubtitleLanguageMode): void => {
+    setLanguageModeState(mode);
+    try { localStorage.setItem(SUBTITLE_LANGUAGE_STORAGE_KEY, mode); } catch {
+      // Storage can be unavailable in private/embedded contexts; mode still works for this session.
+    }
+  }, []);
 
   useEffect(() => {
     const request = ++autoRequestRef.current;
@@ -129,7 +157,9 @@ export const useSubtitle = (): UseSubtitleResult => {
     loading,
     error,
     selectAndLoadSubtitle,
-    loadSubtitle
+    loadSubtitle,
+    languageMode,
+    setLanguageMode
   };
 };
 

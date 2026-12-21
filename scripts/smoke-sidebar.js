@@ -115,18 +115,32 @@ async function run() {
         await evaluate(`(() => { const video = document.querySelector('video'); video.pause(); video.currentTime = ${seconds}; })()`);
         await waitFor(() => evaluate(`Math.abs(document.querySelector('video').currentTime - ${seconds}) < 0.25 && !document.querySelector('video').seeking`), `seek ${seconds}`);
       };
-      for (const [seconds, expected] of [[28, 'is forced to reevaluate his priorities'], [237, '银勺餐厅']]) {
-        await seek(seconds);
-        await waitFor(() => evaluate(`document.querySelector('.vjs-text-track-display')?.textContent.includes(${JSON.stringify(expected)})`), `subtitle at ${seconds}`);
-        const result = await evaluate(String.raw`(() => {
-          const text = document.body.innerText.replace(/\s+/g, ' ');
-          return { occurrences: text.split(${JSON.stringify(expected)}).length - 1, cueCount: document.querySelectorAll('.vjs-text-track-cue').length, hasFormatCode: /\{\\[a-z]/i.test(text) };
-        })()`);
-        assert.equal(result.occurrences, 1, `Subtitle must appear once at ${seconds}`);
-        assert.equal(result.hasFormatCode, false, `No ASS code at ${seconds}`);
-        assert.equal(result.cueCount, 1, `One active cue at ${seconds}`);
-        console.log(`PASS actual BoJack subtitle at ${seconds}s: one clean cue`);
-      }
+      await seek(28);
+      await waitFor(() => evaluate(`document.querySelector('.vjs-text-track-display')?.textContent.includes('is forced to reevaluate his priorities')`), 'subtitle at 28s');
+      const englishCue = await evaluate(String.raw`(() => {
+        const trackText = document.querySelector('.vjs-text-track-display')?.textContent ?? '';
+        return {
+          hasChinese: /[\u4e00-\u9fff]/.test(trackText),
+          cueCount: document.querySelectorAll('.vjs-text-track-cue').length,
+          hasFormatCode: /\{\\[a-z]/i.test(trackText)
+        };
+      })()`);
+      assert.equal(englishCue.hasChinese, false, 'English-only mode must hide Chinese subtitle lines');
+      assert.equal(englishCue.cueCount, 1, 'One active English cue at 28s');
+      assert.equal(englishCue.hasFormatCode, false, 'No ASS code at 28s');
+      console.log('PASS actual BoJack subtitle at 28s: one clean English cue');
+
+      await seek(237);
+      await waitFor(() => evaluate(`document.querySelectorAll('.vjs-text-track-cue').length === 0`), 'Chinese-only cue hidden at 237s');
+      const chineseCue = await evaluate(String.raw`(() => {
+        return {
+          hasChinese: /[\u4e00-\u9fff]/.test(document.querySelector('.vjs-text-track-display')?.textContent ?? ''),
+          cueCount: document.querySelectorAll('.vjs-text-track-cue').length
+        };
+      })()`);
+      assert.equal(chineseCue.hasChinese, false, 'Chinese-only cue must stay hidden');
+      assert.equal(chineseCue.cueCount, 0, 'No active cue for a Chinese-only subtitle');
+      console.log('PASS actual BoJack Chinese-only cue at 237s: hidden in English-only mode');
       await seek(29.5);
       await clickButton('提取字幕');
       await expectText('字幕时间 00:29');

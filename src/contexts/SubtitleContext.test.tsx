@@ -14,7 +14,9 @@ const subtitleState = {
   loading: false,
   error: null,
   selectAndLoadSubtitle: jest.fn(async () => true),
-  loadSubtitle: jest.fn()
+  loadSubtitle: jest.fn(),
+  languageMode: 'english' as const,
+  setLanguageMode: jest.fn()
 };
 
 const wrapper = ({ children }: { children: ReactNode }) => (

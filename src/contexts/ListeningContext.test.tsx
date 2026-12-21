@@ -82,7 +82,9 @@ describe('ListeningContext', () => {
       loading: false,
       error: null,
       selectAndLoadSubtitle: jest.fn(async () => true),
-      loadSubtitle: jest.fn()
+      loadSubtitle: jest.fn(),
+      languageMode: 'english',
+      setLanguageMode: jest.fn()
     });
   });
 

@@ -3,8 +3,9 @@ import TimeStats, { type TimeStatsProps } from './TimeStats';
 import OCRContainer from '../containers/OCRContainer';
 import OCRResultModal from './OCRResultModal';
 import TranscribeButton from './TranscribeButton';
-import { Box, Typography } from '@mui/material';
+import { Box, Button, Typography } from '@mui/material';
 import { useAI } from '../contexts/AppContext';
+import { useSubtitles } from '../contexts/SubtitleContext';
 import type { Language } from '../types/highlight';
 import type { SubtitleOCRResultPayload } from './SubtitleOCR';
 import { formatSubtitleTimestamp } from '../utils/subtitleLookup';
@@ -39,6 +40,8 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
   timeStatsProps
 }) => {
   const { selectedText } = useAI();
+  const { languageMode, setLanguageMode } = useSubtitles();
+  const englishOnly = languageMode === 'english';
 
   return (
     <>
@@ -64,6 +67,16 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
               />
             </Box>
             <TranscribeButton />
+            <Button
+              size="small"
+              variant="outlined"
+              title="切换外挂字幕显示语言"
+              aria-label={englishOnly ? '切换字幕语言，当前仅英文' : '切换字幕语言，当前双语'}
+              onClick={() => setLanguageMode(englishOnly ? 'bilingual' : 'english')}
+              sx={{ flexShrink: 0, whiteSpace: 'nowrap', px: 1 }}
+            >
+              {englishOnly ? '字幕：仅英文' : '字幕：双语'}
+            </Button>
           </Box>}
           <Box sx={{ bgcolor: '#f4f7f8', borderRadius: 2, px: 0.75, py: 0.5 }}>
             <TimeStats {...timeStatsProps} smallFont horizontal />

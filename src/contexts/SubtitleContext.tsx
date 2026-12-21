@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { useSubtitle, type SubtitleCue } from '../hooks/useSubtitle';
+import type { SubtitleLanguageMode } from '../utils/subtitleLanguage';
 
 export interface SubtitleContextValue {
   subtitles: SubtitleCue[];
@@ -7,20 +8,24 @@ export interface SubtitleContextValue {
   error: string | null;
   selectAndLoadSubtitle: () => Promise<boolean>;
   loadSubtitle: (subtitlePath: string) => void;
+  languageMode: SubtitleLanguageMode;
+  setLanguageMode: (mode: SubtitleLanguageMode) => void;
 }
 
 const SubtitleContext = createContext<SubtitleContextValue | undefined>(undefined);
 
 /** Shares the single useSubtitle subscription between video and listening UI. */
 export const SubtitleProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { subtitles, loading, error, selectAndLoadSubtitle, loadSubtitle } = useSubtitle();
+  const { subtitles, loading, error, selectAndLoadSubtitle, loadSubtitle, languageMode, setLanguageMode } = useSubtitle();
   const contextValue = useMemo<SubtitleContextValue>(() => ({
     subtitles,
     loading,
     error,
     selectAndLoadSubtitle,
-    loadSubtitle
-  }), [error, loading, loadSubtitle, selectAndLoadSubtitle, subtitles]);
+    loadSubtitle,
+    languageMode,
+    setLanguageMode
+  }), [error, loading, loadSubtitle, selectAndLoadSubtitle, subtitles, languageMode, setLanguageMode]);
 
   return <SubtitleContext.Provider value={contextValue}>{children}</SubtitleContext.Provider>;
 };
