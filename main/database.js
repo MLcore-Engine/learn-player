@@ -2,8 +2,9 @@
  * Idempotent SQLite schema management.
  * Never drops user tables: startup must be safe for existing learning data.
  */
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 const { formatLocalDate, parseLocalDate, addLocalDays } = require('./studyPlanProgress');
+const { initializeDictationStore } = require('./dictationStore');
 
 function enableJournalMode(db) {
   try {
@@ -93,6 +94,25 @@ function initializeDatabase(db) {
         updated_at TEXT DEFAULT (datetime('now')),
         UNIQUE(video_path, original_text)
       );
+      -- Explanation variants are not learning cards. Legacy highlights are
+      -- intentionally not copied here: they lack trusted context/language/source.
+      CREATE TABLE IF NOT EXISTS explanation_cache (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cache_key TEXT NOT NULL UNIQUE,
+        video_path TEXT NOT NULL DEFAULT '',
+        original_text TEXT NOT NULL,
+        context_sentence TEXT NOT NULL DEFAULT '',
+        context_before TEXT NOT NULL DEFAULT '',
+        context_after TEXT NOT NULL DEFAULT '',
+        language TEXT NOT NULL CHECK(language IN ('zh', 'en')),
+        model TEXT NOT NULL,
+        prompt_version TEXT NOT NULL,
+        origin TEXT NOT NULL CHECK(origin IN ('ai', 'dictionary')),
+        lookup_kind TEXT NOT NULL CHECK(lookup_kind IN ('word', 'sentence')),
+        explanation TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS sentence_audio (
         highlight_id TEXT PRIMARY KEY REFERENCES highlights(id) ON DELETE CASCADE,
         start_time REAL NOT NULL,
@@ -160,6 +180,8 @@ function initializeDatabase(db) {
         created_at TEXT DEFAULT CURRENT_TIMESTAMP
       );
     `);
+
+    initializeDictationStore(db);
 
     if (!db.prepare('PRAGMA table_info(review_logs)').all().some(row => row.name === 'clip_id')) {
       db.exec('ALTER TABLE review_logs ADD COLUMN clip_id TEXT REFERENCES clips(id) ON DELETE SET NULL');

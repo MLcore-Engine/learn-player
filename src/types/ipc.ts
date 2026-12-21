@@ -3,6 +3,7 @@
  * 必须与 preload.js 里 contextBridge.exposeInMainWorld('electronAPI', {...}) 的字段**逐字对齐**。
  * 字段签名对应 main/ipc/index.js 的 ipcMain.handle / ipcMain.on 返回值。
  */
+import type { DictationRecord } from './dictationRecord';
 import type {
   CreateHighlightInput,
   CreateHighlightResult,
@@ -25,6 +26,12 @@ import type {
   UpdatePlanProgressResult
 } from './plan';
 import type { ExtractSentenceAudioInput, ExtractSentenceAudioResult, SentenceClip, SentenceAudioResult, SaveSentenceResult, SavedSentencesResult } from './sentence';
+import type {
+  CachedExplanation,
+  GetExplanationCachePayload,
+  SaveExplanationCachePayload,
+  SaveExplanationCacheResult
+} from './ai';
 import type {
   StoryRow,
   GenerateTTSPayload,
@@ -319,6 +326,8 @@ export interface ElectronAPI {
   getHighlights: (params: GetHighlightsOptions) => Promise<Highlight[] | { error: string }>;
   getHighlight: (params: { id: string }) => Promise<Highlight | { error: string }>;
   findHighlight: (params: { videoPath: string; text: string }) => Promise<Highlight | null | { error: string }>;
+  getExplanationCache: (params: GetExplanationCachePayload) => Promise<CachedExplanation | null | { error: string }>;
+  saveExplanationCache: (params: SaveExplanationCachePayload) => Promise<SaveExplanationCacheResult>;
   updateHighlight: (params: { id: string } & Partial<Highlight>) => Promise<{ success?: boolean; error?: string }>;
   deleteHighlight: (params: { id: string }) => Promise<{ success?: boolean; error?: string }>;
 
@@ -326,6 +335,7 @@ export interface ElectronAPI {
   saveSentence: (clip: SentenceClip) => Promise<SaveSentenceResult>;
   getSavedSentences: () => Promise<SavedSentencesResult>;
   readSentenceAudio: (params: { id: string }) => Promise<SentenceAudioResult>;
+  saveDictationAttempt: (attempt: DictationRecord) => Promise<{ success: boolean; error?: string }>;
 
   // highlights SRS
   getDueHighlights: (params: GetDueHighlightsOptions) => Promise<Highlight[] | { error: string }>;

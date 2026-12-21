@@ -1,73 +1,87 @@
-/**
- * findCachedExplanation 测试：验证「AI 讲解缓存」的命中/未命中判定。
- *
- * 运行：CI=true npm test -- --testPathPattern=highlightService
- */
+import { ipcClient } from './ipcClient';
+import { findCachedExplanation, saveExplanationCache } from './highlightService';
+import { EXPLANATION_PROMPT_VERSION } from '../types/ai';
+import type { ExplanationCacheIdentity } from '../types/ai';
+
 jest.mock('./ipcClient', () => ({
   ipcClient: {
     isAvailable: () => true,
-    findHighlight: jest.fn()
+    findHighlight: jest.fn(),
+    getExplanationCache: jest.fn(),
+    saveExplanationCache: jest.fn()
   }
 }));
 
-import { ipcClient } from './ipcClient';
-import { findCachedExplanation } from './highlightService';
-
 const mockFind = (ipcClient as unknown as { findHighlight: jest.Mock }).findHighlight;
+const mockGetCache = (ipcClient as unknown as { getExplanationCache: jest.Mock }).getExplanationCache;
+const mockSaveCache = (ipcClient as unknown as { saveExplanationCache: jest.Mock }).saveExplanationCache;
+
+const identity: ExplanationCacheIdentity = {
+  context: { sentence: 'The bank was closed.', before: 'We walked downtown.', after: 'So we went home.' },
+  language: 'zh',
+  model: 'step-5',
+  promptVersion: EXPLANATION_PROMPT_VERSION,
+  origin: 'ai',
+  lookupKind: 'word'
+};
 
 beforeEach(() => {
   jest.clearAllMocks();
 });
 
 describe('findCachedExplanation', () => {
-  it('命中且有 explanation 时返回缓存内容', async () => {
-    mockFind.mockResolvedValue({ id: '1', original_text: 'glimpse', explanation: '**glimpse** /ɡlɪmps/' });
+  it('queries only the explicit context/language/model/prompt/origin cache', async () => {
+    mockGetCache.mockResolvedValue({ cacheKey: 'key', explanation: '**bank** 银行' });
 
-    const r = await findCachedExplanation('/v/a.mp4', 'glimpse');
-
-    expect(r).toBe('**glimpse** /ɡlɪmps/');
-    expect(mockFind).toHaveBeenCalledWith({ videoPath: '/v/a.mp4', text: 'glimpse' });
-  });
-
-  it('未命中（返回 null）时返回 null', async () => {
-    mockFind.mockResolvedValue(null);
-    expect(await findCachedExplanation('/v/a.mp4', 'newWord')).toBeNull();
-  });
-
-  it('命中但 explanation 为空串时视为未命中', async () => {
-    mockFind.mockResolvedValue({ id: '1', original_text: 'x', explanation: '' });
-    expect(await findCachedExplanation('/v/a.mp4', 'x')).toBeNull();
-  });
-
-  it('命中但 explanation 为 null 时视为未命中', async () => {
-    mockFind.mockResolvedValue({ id: '1', original_text: 'x', explanation: null });
-    expect(await findCachedExplanation('/v/a.mp4', 'x')).toBeNull();
-  });
-
-  it('命中但 explanation 全是空白时视为未命中', async () => {
-    mockFind.mockResolvedValue({ id: '1', original_text: 'x', explanation: '   \n  ' });
-    expect(await findCachedExplanation('/v/a.mp4', 'x')).toBeNull();
-  });
-
-  it('IPC 返回 error 时返回 null，不抛出', async () => {
-    mockFind.mockResolvedValue({ error: '数据库未初始化' });
-    expect(await findCachedExplanation('/v/a.mp4', 'x')).toBeNull();
-  });
-
-  it('IPC 抛异常时返回 null，不抛出', async () => {
-    mockFind.mockRejectedValue(new Error('boom'));
-    await expect(findCachedExplanation('/v/a.mp4', 'x')).resolves.toBeNull();
-  });
-
-  it('空文本直接返回 null，不发 IPC', async () => {
-    expect(await findCachedExplanation('/v/a.mp4', '')).toBeNull();
-    expect(await findCachedExplanation('/v/a.mp4', '   ')).toBeNull();
+    await expect(findCachedExplanation('/v/a.mp4', 'bank', identity)).resolves.toBe('**bank** 银行');
+    expect(mockGetCache).toHaveBeenCalledWith({ videoPath: '/v/a.mp4', text: 'bank', ...identity });
     expect(mockFind).not.toHaveBeenCalled();
   });
 
-  it('videoPath 为空时按空串查询（OCR 场景 video_path 存的是空串）', async () => {
-    mockFind.mockResolvedValue(null);
-    await findCachedExplanation('', 'word');
-    expect(mockFind).toHaveBeenCalledWith({ videoPath: '', text: 'word' });
+  it('never falls back to a legacy highlight explanation', async () => {
+    mockFind.mockResolvedValue({ id: '1', original_text: 'bank', explanation: '旧中文讲解' });
+    mockGetCache.mockResolvedValue(null);
+
+    await expect(findCachedExplanation('/v/a.mp4', 'bank', identity)).resolves.toBeNull();
+    expect(mockFind).not.toHaveBeenCalled();
+  });
+
+  it.each([null, { error: '数据库未初始化' }, { cacheKey: 'key', explanation: '' }, { cacheKey: 'key', explanation: '  \n ' }])(
+    'treats an empty/error cache result as a miss: %p',
+    async (result) => {
+      mockGetCache.mockResolvedValue(result);
+      await expect(findCachedExplanation('/v/a.mp4', 'bank', identity)).resolves.toBeNull();
+    }
+  );
+
+  it('degrades cache IPC failures to a miss', async () => {
+    mockGetCache.mockRejectedValue(new Error('boom'));
+    await expect(findCachedExplanation('/v/a.mp4', 'bank', identity)).resolves.toBeNull();
+  });
+
+  it('does not issue IPC for empty text and normalizes an absent video path', async () => {
+    await expect(findCachedExplanation('/v/a.mp4', '   ', identity)).resolves.toBeNull();
+    expect(mockGetCache).not.toHaveBeenCalled();
+
+    mockGetCache.mockResolvedValue(null);
+    await findCachedExplanation('', 'bank', identity);
+    expect(mockGetCache).toHaveBeenCalledWith({ videoPath: '', text: 'bank', ...identity });
+  });
+});
+
+describe('saveExplanationCache', () => {
+  it('returns the atomic cache + learning result', async () => {
+    mockSaveCache.mockResolvedValue({ success: true, cacheKey: 'key', highlight: { id: 'h1' } });
+    const payload = { videoPath: '/v/a.mp4', text: 'bank', ...identity, explanation: '银行', startTime: 12 };
+
+    await expect(saveExplanationCache(payload)).resolves.toMatchObject({ success: true, cacheKey: 'key' });
+    expect(mockSaveCache).toHaveBeenCalledWith(payload);
+  });
+
+  it('degrades cache write failures without throwing', async () => {
+    mockSaveCache.mockRejectedValue(new Error('disk full'));
+    await expect(saveExplanationCache({
+      videoPath: '/v/a.mp4', text: 'bank', ...identity, explanation: '银行'
+    })).resolves.toEqual({ error: 'disk full' });
   });
 });

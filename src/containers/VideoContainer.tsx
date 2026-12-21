@@ -6,27 +6,30 @@ import RecentVideos from '../components/RecentVideos';
 import { useVideo, useTimeStats as useContextTimeStats } from '../contexts/AppContext';
 import { useSubtitles } from '../contexts/SubtitleContext';
 import { findSubtitleAtTime } from '../utils/subtitleTiming';
-import type { SubtitleCue } from '../hooks/useSubtitle';
+import type { SubtitleTextSelection } from '../utils/subtitleLookup';
+import { wordAtSubtitleOffset } from '../utils/subtitleWord';
+import './interactiveSubtitles.css';
 
 export interface VideoContainerProps {
   onPlayerReady?: (player: Player, info?: PlayerReadyInfo) => void;
   onSubtitleSelect?: (text: string, startTime: number) => void;
+  onSubtitleTextSelect?: (selection: SubtitleTextSelection | null) => void;
   onSubtitlesChange?: (hasSubtitles: boolean) => void;
   onSelectVideo: () => void;
+  dictationActive?: boolean;
 }
 
 /**
  * 视频容器组件 —— 管理视频播放相关的状态和逻辑
  */
-const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubtitleSelect, onSubtitlesChange, onSelectVideo }) => {
+const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubtitleSelect, onSubtitleTextSelect, onSubtitlesChange, onSelectVideo, dictationActive = false }) => {
   const {
     videoPath,
     videoRef,
     setDuration,
     setIsPlaying,
-    setSubtitleText,
     setVideoLoaded,
-    subtitleText,
+    playerRef,
     setPlayer
   } = useVideo();
 
@@ -35,7 +38,9 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
 
   const currentVideoPathRef = useRef<string | null>(videoPath);
   currentVideoPathRef.current = videoPath;
-  const activeSubtitleRef = useRef<SubtitleCue | null>(null);
+  const videoAreaRef = useRef<HTMLDivElement | null>(null);
+  const onSubtitleTextSelectRef = useRef(onSubtitleTextSelect);
+  onSubtitleTextSelectRef.current = onSubtitleTextSelect;
 
   const [isConverting, setIsConverting] = useState<boolean>(false);
 
@@ -47,21 +52,69 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
     onSubtitlesChangeRef.current?.(hasSubtitles);
   }, [subtitles, hasSubtitles]);
 
-  const handleTimeUpdate = useCallback(
-    (currentTime: number): void => {
-      const currentSubtitle = findSubtitleAtTime(subtitles, currentTime);
-      if (currentSubtitle === activeSubtitleRef.current) return;
-      activeSubtitleRef.current = currentSubtitle;
-      // Only cue transitions update React, not every timeupdate tick.
-      setSubtitleText(currentSubtitle?.text ?? '');
-    },
-    [subtitles, setSubtitleText]
-  );
+  useEffect(() => {
+    onSubtitleTextSelectRef.current?.(null);
+  }, [videoPath, subtitles]);
 
   useEffect(() => {
-    activeSubtitleRef.current = null;
-    setSubtitleText('');
-  }, [videoPath, subtitles, setSubtitleText]);
+    if (!dictationActive) return;
+    onSubtitleTextSelectRef.current?.(null);
+    const player = playerRef.current;
+    player?.pause();
+    if (player?.isFullscreen()) player.exitFullscreen();
+  }, [dictationActive, playerRef]);
+
+  const handleSubtitleTextSelection = useCallback((event: React.MouseEvent<HTMLDivElement> | React.KeyboardEvent<HTMLDivElement>): void => {
+    if (dictationActive) return;
+    const selection = window.getSelection();
+    const area = videoAreaRef.current;
+    if (!area) return;
+    let range: Range | null = null;
+    let text = '';
+    if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+      range = selection.getRangeAt(0);
+      if (!area.contains(range.commonAncestorContainer)) return;
+      text = selection.toString().trim();
+    } else if ('clientX' in event && event.target instanceof Element) {
+      const cueElement = event.target.closest('.vjs-text-track-cue');
+      if (!cueElement || !area.contains(cueElement)) return;
+      const caret = document.caretRangeFromPoint?.(event.clientX, event.clientY);
+      if (!caret || caret.startContainer.nodeType !== Node.TEXT_NODE || !cueElement.contains(caret.startContainer)) return;
+      const word = wordAtSubtitleOffset(caret.startContainer.textContent ?? '', caret.startOffset);
+      if (!word) return;
+      range = document.createRange();
+      range.setStart(caret.startContainer, word.start);
+      range.setEnd(caret.startContainer, word.end);
+      text = word.text;
+      const rect = range.getBoundingClientRect();
+      // A caret can resolve to the nearest word even when clicking empty space.
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) return;
+    }
+    if (!text || !range) return;
+
+    const playerTime = (playerRef.current as unknown as { currentTime?: () => number } | null)?.currentTime?.();
+    const currentTime = typeof playerTime === 'number' && Number.isFinite(playerTime)
+      ? playerTime
+      : videoRef.current?.currentTime ?? 0;
+    const cue = findSubtitleAtTime(subtitles, currentTime);
+    if (!cue) return;
+    const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+    if (!normalize(cue.text).includes(normalize(text))) return;
+
+    const rect = range.getBoundingClientRect();
+    const player = playerRef.current;
+    const resumePlayback = player ? !player.paused() : Boolean(videoRef.current && !videoRef.current.paused);
+    player?.pause();
+    // The lookup panel lives in the main window, so reveal it when querying in fullscreen.
+    if (player?.isFullscreen()) player.exitFullscreen();
+    onSubtitleTextSelectRef.current?.({
+      text: text.slice(0, 1000),
+      startTime: cue.start,
+      x: rect.left,
+      y: rect.bottom,
+      resumePlayback
+    });
+  }, [dictationActive, playerRef, subtitles, videoRef]);
 
   const handleSubtitleSelect = useCallback(
     (text: string, startTime: number): void => {
@@ -188,10 +241,15 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
         flexDirection: 'column'
       }}
     >
-      <div style={{ flex: 1, minHeight: 0, position: 'relative', backgroundColor: '#000' }}>
+      <div
+        ref={videoAreaRef}
+        onMouseUp={handleSubtitleTextSelection}
+        onKeyUp={handleSubtitleTextSelection}
+        style={{ flex: 1, minHeight: 0, position: 'relative', backgroundColor: '#000' }}
+      >
+        <div style={{ position: 'absolute', inset: 0, visibility: dictationActive ? 'hidden' : 'visible' }} aria-hidden={dictationActive || undefined}>
         <VideoPlayer
           videoPath={videoPath}
-          onTimeUpdate={handleTimeUpdate}
           onSubtitleSelect={handleSubtitleSelect}
           onPlayerReady={handlePlayerReady}
           videoRef={videoRef}
@@ -204,26 +262,14 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
           isVisible={isConverting}
           videoPath={videoPath}
         />
-
-        {subtitleText && (
-          <div
-            style={{
-              position: 'absolute',
-              bottom: '60px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              backgroundColor: 'rgba(0, 0, 0, 0.7)',
-              color: '#fff',
-              padding: '8px 16px',
-              borderRadius: '4px',
-              maxWidth: '80%',
-              textAlign: 'center',
-              zIndex: 1000
-            }}
-          >
-            {subtitleText}
+        </div>
+        {dictationActive && (
+          <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', color: '#c8d9da', textAlign: 'center', background: '#152324' }}>
+            <strong style={{ fontSize: 20 }}>正在进行盲听练习</strong>
+            <span style={{ marginTop: 8, fontSize: 14 }}>使用右侧原声播放器完成听写</span>
           </div>
         )}
+
       </div>
 
     </div>

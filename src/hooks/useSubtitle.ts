@@ -10,6 +10,8 @@ export interface SubtitleCue {
   /** 结束时间（秒，开区间语义） */
   end: number;
   text: string;
+  /** ASS alignment hints retained when converted SRT files contain override blocks. */
+  position?: 'top' | 'middle';
 }
 
 interface SubtitleLoadedPayload {

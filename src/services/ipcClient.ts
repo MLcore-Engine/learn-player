@@ -3,6 +3,7 @@
  * All IPC channel names are centralized here to avoid string literals in callers.
  */
 import { getElectronAPI, isElectronAvailable } from './electronApi';
+import type { DictationRecord } from '../types/dictationRecord';
 import type {
   ElectronAPI,
   IpcListener,
@@ -46,6 +47,12 @@ import type {
   SubmitReviewOptions,
   SubmitReviewResult
 } from '../types/highlight';
+import type {
+  CachedExplanation,
+  GetExplanationCachePayload,
+  SaveExplanationCachePayload,
+  SaveExplanationCacheResult
+} from '../types/ai';
 import type {
   StudyPlanRow,
   SaveStudyPlanPayload,
@@ -99,12 +106,15 @@ export const IPC_CHANNELS = {
     getHighlights: 'getHighlights',
     getHighlight: 'getHighlight',
     findHighlight: 'findHighlight',
+    getExplanationCache: 'getExplanationCache',
+    saveExplanationCache: 'saveExplanationCache',
     updateHighlight: 'updateHighlight',
     deleteHighlight: 'deleteHighlight',
     extractSentenceAudio: 'extractSentenceAudio',
     saveSentence: 'saveSentence',
     getSavedSentences: 'getSavedSentences',
     readSentenceAudio: 'readSentenceAudio',
+    saveDictationAttempt: 'saveDictationAttempt',
     getDueHighlights: 'getDueHighlights',
     submitReview: 'submitReview',
     getHighlightsStats: 'getHighlightsStats',
@@ -271,12 +281,15 @@ export interface IpcClient {
   getHighlights: (options: GetHighlightsOptions) => Promise<Highlight[] | { error: string }>;
   getHighlight: (options: { id: string }) => Promise<Highlight | { error: string }>;
   findHighlight: (options: { videoPath: string; text: string }) => Promise<Highlight | null | { error: string }>;
+  getExplanationCache: (options: GetExplanationCachePayload) => Promise<CachedExplanation | null | { error: string }>;
+  saveExplanationCache: (options: SaveExplanationCachePayload) => Promise<SaveExplanationCacheResult>;
   updateHighlight: (options: { id: string } & Partial<Highlight>) => Promise<{ success?: boolean; error?: string }>;
   deleteHighlight: (options: { id: string }) => Promise<{ success?: boolean; error?: string }>;
   extractSentenceAudio: (range: ExtractSentenceAudioInput) => Promise<ExtractSentenceAudioResult>;
   saveSentence: (clip: SentenceClip) => Promise<SaveSentenceResult>;
   getSavedSentences: () => Promise<SavedSentencesResult>;
   readSentenceAudio: (id: string) => Promise<SentenceAudioResult>;
+  saveDictationAttempt: (attempt: DictationRecord) => Promise<{ success: boolean; error?: string }>;
   getDueHighlights: (options: GetDueHighlightsOptions) => Promise<Highlight[] | { error: string }>;
   submitReview: (options: SubmitReviewOptions) => Promise<SubmitReviewResult>;
   getHighlightsStats: () => Promise<HighlightsStats>;
@@ -380,12 +393,15 @@ export const ipcClient: IpcClient = {
   getHighlights: (options) => invoke(IPC_CHANNELS.invoke.getHighlights, options),
   getHighlight: (options) => invoke(IPC_CHANNELS.invoke.getHighlight, options),
   findHighlight: (options) => invoke(IPC_CHANNELS.invoke.findHighlight, options),
+  getExplanationCache: (options) => invoke(IPC_CHANNELS.invoke.getExplanationCache, options),
+  saveExplanationCache: (options) => invoke(IPC_CHANNELS.invoke.saveExplanationCache, options),
   updateHighlight: (options) => invoke(IPC_CHANNELS.invoke.updateHighlight, options),
   deleteHighlight: (options) => invoke(IPC_CHANNELS.invoke.deleteHighlight, options),
   extractSentenceAudio: (range) => invoke(IPC_CHANNELS.invoke.extractSentenceAudio, range),
   saveSentence: (clip) => invoke(IPC_CHANNELS.invoke.saveSentence, clip),
   getSavedSentences: () => invoke(IPC_CHANNELS.invoke.getSavedSentences),
   readSentenceAudio: (id) => invoke(IPC_CHANNELS.invoke.readSentenceAudio, { id }),
+  saveDictationAttempt: (attempt) => invoke(IPC_CHANNELS.invoke.saveDictationAttempt, attempt),
   getDueHighlights: (options) => invoke(IPC_CHANNELS.invoke.getDueHighlights, options),
   submitReview: (options) => invoke(IPC_CHANNELS.invoke.submitReview, options),
   getHighlightsStats: () => invoke(IPC_CHANNELS.invoke.getHighlightsStats),

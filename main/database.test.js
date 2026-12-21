@@ -4,6 +4,7 @@ const path = require('path');
 const { initializeDatabase, SCHEMA_VERSION } = require('./database');
 const { saveSentence, getSavedSentences, readSentenceAudio } = require('./sentenceAudio');
 const { submitReview, getDueHighlights, getHighlightsStats } = require('./review');
+const { getExplanationCache, saveExplanationCache } = require('./explanationCache');
 
 /**
  * better-sqlite3 is a native module. It is compiled for Electron when the app is
@@ -28,6 +29,18 @@ function nativeBindingAvailable() {
     return false;
   }
 }
+
+const cachePayload = () => ({
+  videoPath: '/v/a.mp4',
+  text: 'bank',
+  context: { sentence: 'The bank was closed.', before: 'We walked downtown.', after: 'So we went home.' },
+  language: 'zh',
+  model: 'step-5',
+  promptVersion: 'context-v1',
+  origin: 'ai',
+  lookupKind: 'word',
+  startTime: 10
+});
 
 const d = nativeBindingAvailable() ? describe : describe.skip;
 
@@ -60,6 +73,89 @@ d('database initialization', () => {
 
     expect(db.prepare('SELECT explanation FROM highlights WHERE id = ?').get('h1').explanation).toBe('cached');
     expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+  });
+
+  it('adds the separate explanation cache at schema v7 without importing legacy highlights', () => {
+    initializeDatabase(db);
+    db.prepare("INSERT INTO highlights(id, video_path, original_text, explanation, language) VALUES('legacy', '/v/a.mp4', 'bank', '旧中文讲解', 'zh')").run();
+    db.exec('DROP TABLE explanation_cache');
+    db.pragma('user_version = 6');
+    db.close();
+
+    db = new (require('better-sqlite3'))(dbPath);
+    initializeDatabase(db);
+
+    expect(db.pragma('user_version', { simple: true })).toBe(7);
+    expect(db.prepare('SELECT id, explanation, language FROM highlights').get()).toEqual({
+      id: 'legacy', explanation: '旧中文讲解', language: 'zh'
+    });
+    expect(db.prepare('SELECT COUNT(*) AS count FROM explanation_cache').get().count).toBe(0);
+    expect(getExplanationCache(db, cachePayload())).toBeNull();
+  });
+
+  it('isolates cache variants by language, exact context, model, prompt and origin', () => {
+    initializeDatabase(db);
+    const base = cachePayload();
+    saveExplanationCache(db, { ...base, explanation: '中文：银行' });
+
+    expect(getExplanationCache(db, base).explanation).toBe('中文：银行');
+    expect(getExplanationCache(db, { ...base, language: 'en' })).toBeNull();
+    expect(getExplanationCache(db, { ...base, context: { ...base.context, sentence: 'The river bank was muddy.' } })).toBeNull();
+    expect(getExplanationCache(db, { ...base, model: 'step-4' })).toBeNull();
+    expect(getExplanationCache(db, { ...base, promptVersion: 'context-v2' })).toBeNull();
+    expect(getExplanationCache(db, { ...base, origin: 'dictionary' })).toBeNull();
+    expect(getExplanationCache(db, { ...base, text: 'Bank' })).toBeNull();
+
+    saveExplanationCache(db, { ...base, language: 'en', explanation: 'English: financial institution' });
+    expect(getExplanationCache(db, base).explanation).toBe('中文：银行');
+    expect(getExplanationCache(db, { ...base, language: 'en' }).explanation).toBe('English: financial institution');
+    expect(db.prepare('SELECT COUNT(*) AS count FROM explanation_cache').get().count).toBe(2);
+    expect(db.prepare('SELECT language, query_count FROM highlights').get()).toEqual({ language: 'en', query_count: 2 });
+  });
+
+  it('canonicalizes identity whitespace but preserves answer Markdown/newlines', () => {
+    initializeDatabase(db);
+    const base = cachePayload();
+    saveExplanationCache(db, { ...base, explanation: '**bank**\n\n银行\n- 金融' });
+    expect(getExplanationCache(db, {
+      ...base,
+      text: '  bank ',
+      context: { sentence: '  The   bank was closed. ', before: ' We walked downtown.  ', after: ' So we went home. ' }
+    }).explanation).toBe('**bank**\n\n银行\n- 金融');
+  });
+
+  it('keeps the canonical highlight id, notes, SRS and original clip while caching a new variant', () => {
+    initializeDatabase(db);
+    const audio = Buffer.alloc(512, 9).toString('base64');
+    const sentence = saveSentence(db, { videoPath: '/v/a.mp4', start: 8, end: 12, text: 'bank', audioBase64: audio });
+    db.prepare("UPDATE highlights SET user_note = '我的笔记', status = 'reviewed', ease = 2.8, interval = 9, repetitions = 3, next_review = '2099-01-01T00:00:00.000Z' WHERE id = ?").run(sentence.id);
+    const before = db.prepare('SELECT id, user_note, status, ease, interval, repetitions, next_review, query_count FROM highlights WHERE id = ?').get(sentence.id);
+
+    saveExplanationCache(db, { ...cachePayload(), language: 'en', explanation: 'Financial institution.' });
+
+    expect(db.prepare('SELECT id, user_note, status, ease, interval, repetitions, next_review, query_count, language FROM highlights WHERE id = ?').get(sentence.id)).toEqual({
+      ...before, query_count: before.query_count + 1, language: 'en'
+    });
+    expect(readSentenceAudio(db, sentence.id)).toBe(audio);
+    expect(db.prepare('SELECT highlight_id, start_time, end_time FROM clips WHERE id = ?').get(sentence.id)).toEqual({
+      highlight_id: sentence.id, start_time: 8, end_time: 12
+    });
+  });
+
+  it('rolls back the cache insert when the canonical learning write fails', () => {
+    initializeDatabase(db);
+    db.exec("CREATE TRIGGER fail_highlight BEFORE INSERT ON highlights BEGIN SELECT RAISE(ABORT, 'highlight failure'); END");
+    expect(() => saveExplanationCache(db, { ...cachePayload(), explanation: '银行' })).toThrow('highlight failure');
+    expect(db.prepare('SELECT COUNT(*) AS count FROM explanation_cache').get().count).toBe(0);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM highlights').get().count).toBe(0);
+    expect(db.inTransaction).toBe(false);
+  });
+
+  it('rejects cache identities without explicit context/source instead of guessing', () => {
+    initializeDatabase(db);
+    expect(() => getExplanationCache(db, { videoPath: '/v/a.mp4', text: 'bank' })).toThrow('context');
+    expect(() => saveExplanationCache(db, { ...cachePayload(), origin: undefined, explanation: '银行' })).toThrow('origin');
+    expect(db.prepare('SELECT COUNT(*) AS count FROM explanation_cache').get().count).toBe(0);
   });
 
   it('enables WAL for file databases and creates query indexes', () => {

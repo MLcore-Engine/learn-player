@@ -12,6 +12,7 @@ import { useListeningShortcuts } from './hooks/useListeningShortcuts';
 import { SENTENCE_TAB } from './components/SidePanelTabs';
 import type { PlayerReadyInfo } from './components/VideoPlayer';
 import type Player from 'video.js/dist/types/player';
+import type { SubtitleTextSelection } from './utils/subtitleLookup';
 
 /**
  * 应用主容器组件 —— 使用钩子处理全局功能，不包含任何业务逻辑
@@ -33,6 +34,8 @@ const AppContent: React.FC = () => {
   const { selectVideo } = useElectronIPC();
 
   const [hasExternalSubtitles, setHasExternalSubtitles] = useState<boolean>(false);
+  const [subtitleSelection, setSubtitleSelection] = useState<SubtitleTextSelection | null>(null);
+  const [dictationActive, setDictationActive] = useState(false);
   const [panelTab, setPanelTab] = useState(SENTENCE_TAB);
   const sentenceStudy = useSentenceStudy();
   const { capture } = sentenceStudy;
@@ -43,14 +46,19 @@ const AppContent: React.FC = () => {
   useListeningShortcuts({
     onSelectVideo: selectVideo,
     onCaptureSentence: handleCaptureSentence,
-    capturingSentence: Boolean(sentenceStudy.busy),
+    capturingSentence: Boolean(sentenceStudy.busy) || dictationActive,
     enabled: !showApiKeyInput
   });
 
   const handlePlayerReady = useCallback((_player: Player, info?: PlayerReadyInfo): void => {
+    setSubtitleSelection(null);
     if (info && typeof info.hasExternalSubtitles === 'boolean') {
       setHasExternalSubtitles(info.hasExternalSubtitles);
     }
+  }, []);
+
+  const handleClearSubtitleSelection = useCallback((): void => {
+    setSubtitleSelection(null);
   }, []);
 
   const apiKeyProps = {
@@ -85,11 +93,19 @@ const AppContent: React.FC = () => {
           overflow: 'hidden'
         }}
       >
-        <VideoContainer onPlayerReady={handlePlayerReady} onSubtitlesChange={setHasExternalSubtitles} onSelectVideo={selectVideo} />
+        <VideoContainer
+          onPlayerReady={handlePlayerReady}
+          onSubtitlesChange={setHasExternalSubtitles}
+          onSubtitleTextSelect={setSubtitleSelection}
+          dictationActive={dictationActive}
+          onSelectVideo={selectVideo}
+        />
 
         <AIProviders>
           <SidePanel hasExternalSubtitles={hasExternalSubtitles} panelTab={panelTab} onTabChange={setPanelTab}
-            sentenceStudy={sentenceStudy} onCaptureSentence={handleCaptureSentence} />
+            sentenceStudy={sentenceStudy} onCaptureSentence={handleCaptureSentence}
+            subtitleSelection={subtitleSelection} onClearSubtitleSelection={handleClearSubtitleSelection}
+            dictationActive={dictationActive} onDictationModeChange={setDictationActive} />
         </AIProviders>
       </div>
     </>

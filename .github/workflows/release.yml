@@ -68,7 +68,11 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Rebuild native modules for Electron
-        run: npx electron-builder install-app-deps
+        run: |
+          npx electron-builder install-app-deps
+          # Force the SQLite module to the Electron ABI even when a stale
+          # Node-ABI binary is already present in the local npm cache.
+          npx electron-rebuild -f -w better-sqlite3
 
       - name: Build for ${{ matrix.label }}
         run: npm run build:${{ matrix.target }} -- ${{ matrix.arch_arg }}

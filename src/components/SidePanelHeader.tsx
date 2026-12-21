@@ -3,10 +3,11 @@ import TimeStats, { type TimeStatsProps } from './TimeStats';
 import OCRContainer from '../containers/OCRContainer';
 import OCRResultModal from './OCRResultModal';
 import TranscribeButton from './TranscribeButton';
-import { Box } from '@mui/material';
+import { Box, Typography } from '@mui/material';
 import { useAI } from '../contexts/AppContext';
 import type { Language } from '../types/highlight';
-import type { OcrPayload } from '../hooks/useExplainFlow';
+import type { SubtitleOCRResultPayload } from './SubtitleOCR';
+import { formatSubtitleTimestamp } from '../utils/subtitleLookup';
 
 export interface SidePanelHeaderProps {
   explainLoading: boolean;
@@ -17,7 +18,9 @@ export interface SidePanelHeaderProps {
   ocrResult: string;
   onCloseModal: () => void;
   onExplain: (lang: Language, text: string, startTime?: number | null) => void;
-  onRecognize: (payload: string | OcrPayload) => void;
+  onRecognize: (payload: string | SubtitleOCRResultPayload) => void;
+  recognitionStartTime?: number | null;
+  dictationActive?: boolean;
   timeStatsProps: TimeStatsProps;
 }
 
@@ -31,6 +34,8 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
   onCloseModal,
   onExplain,
   onRecognize,
+  recognitionStartTime,
+  dictationActive = false,
   timeStatsProps
 }) => {
   const { selectedText } = useAI();
@@ -49,7 +54,7 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
         }}
       >
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+          {!dictationActive && <Box sx={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'flex-start', gap: 1 }}>
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <OCRContainer
                 onRecognize={onRecognize}
@@ -59,7 +64,7 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
               />
             </Box>
             <TranscribeButton />
-          </Box>
+          </Box>}
           <Box sx={{ bgcolor: '#f4f7f8', borderRadius: 2, px: 0.75, py: 0.5 }}>
             <TimeStats {...timeStatsProps} smallFont horizontal />
           </Box>
@@ -67,12 +72,19 @@ const SidePanelHeader: React.FC<SidePanelHeaderProps> = ({
       </Box>
 
       {/* OCR 识别结果弹窗（解释时隐藏，返回字幕后重新出现） */}
-      {ocrModalOpen && !selectedText && (
+      {!dictationActive && ocrModalOpen && recognitionStartTime != null && !selectedText && (
+        <Box sx={{ mx: 1.5, mt: 1, px: 1, py: 0.5, bgcolor: '#e2f2ee', borderRadius: 1 }} role="status">
+          <Typography variant="caption" color="primary.dark">
+            字幕时间 {formatSubtitleTimestamp(recognitionStartTime)} · 点击单词查询
+          </Typography>
+        </Box>
+      )}
+      {!dictationActive && ocrModalOpen && !selectedText && (
         <OCRResultModal
           isOpen={ocrModalOpen}
           result={ocrResult}
           onExplain={(lang, txt) => {
-            onExplain(lang, txt);
+            onExplain(lang, txt, recognitionStartTime);
           }}
           onClose={onCloseModal}
           isLoading={explainLoading}

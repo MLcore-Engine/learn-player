@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Box, Button } from '@mui/material';
 import ContextualBubble, { type BubblePosition } from './ContextualBubble';
 import dictionaryService, { formatDictionaryResult } from '../utils/dictionaryService';
@@ -22,12 +22,16 @@ const OCRResultModal = React.memo<OCRResultModalProps>(
     const [dictResult, setDictResult] = useState<string>('');
     const [dictLoading, setDictLoading] = useState<boolean>(false);
     const [dictError, setDictError] = useState<string>('');
+    const [needsDictionary, setNeedsDictionary] = useState(false);
+    const lastLookupWord = useRef('');
     const [notice, setNotice] = useState<string>('');
 
     // 结果变化或关闭时清空上一次的字典查询
     useEffect(() => {
       setDictResult('');
       setDictError('');
+      setNeedsDictionary(false);
+      lastLookupWord.current = '';
       setNotice('');
     }, [result, isOpen]);
 
@@ -42,8 +46,10 @@ const OCRResultModal = React.memo<OCRResultModalProps>(
     const handleDictionaryLookup = useCallback(async (word: string): Promise<void> => {
       const w = word.trim();
       if (!w) return;
+      lastLookupWord.current = w;
       setDictLoading(true);
       setDictError('');
+      setNeedsDictionary(false);
       try {
         const r = await dictionaryService.lookup(w);
         if (!r) {
@@ -54,7 +60,9 @@ const OCRResultModal = React.memo<OCRResultModalProps>(
         setDictResult(formatDictionaryResult(r));
       } catch (e) {
         setDictResult('');
-        setDictError((e as Error).message || '字典查询失败');
+        const message = (e as Error).message || '字典查询失败';
+        setNeedsDictionary(Boolean((e as { needsDictionary?: boolean }).needsDictionary) || message.includes('字典文件不存在'));
+        setDictError(message);
       } finally {
         setDictLoading(false);
       }
@@ -71,13 +79,15 @@ const OCRResultModal = React.memo<OCRResultModalProps>(
           return;
         }
         setDictError('');
-        setNotice('字典文件已配置，再次点击「字典」即可查询');
+        setNeedsDictionary(false);
+        setNotice('字典文件已配置');
+        if (lastLookupWord.current) await handleDictionaryLookup(lastLookupWord.current);
       } catch (e) {
         setDictError((e as Error).message || '选择字典文件失败');
       } finally {
         setDictLoading(false);
       }
-    }, []);
+    }, [handleDictionaryLookup]);
 
     if (!isOpen) return null;
 
@@ -85,6 +95,7 @@ const OCRResultModal = React.memo<OCRResultModalProps>(
       setBubbleText('');
       setDictResult('');
       setDictError('');
+      setNeedsDictionary(false);
       setNotice('');
       onClose();
     };
@@ -164,7 +175,7 @@ const OCRResultModal = React.memo<OCRResultModalProps>(
         </div>
 
         {/* 关闭按钮 */}
-        <span
+        <button type="button" aria-label="关闭字幕结果"
           onClick={handleClose}
           style={{
             position: 'absolute',
@@ -174,11 +185,13 @@ const OCRResultModal = React.memo<OCRResultModalProps>(
             fontSize: 20,
             color: '#999',
             lineHeight: 1,
+            background: 'transparent',
+            border: 0,
             zIndex: 1
           }}
         >
           ×
-        </span>
+        </button>
 
         {/* 本地字典查询结果 */}
         {notice && (
@@ -192,7 +205,7 @@ const OCRResultModal = React.memo<OCRResultModalProps>(
         {dictError && (
           <Box sx={{ mb: 1, fontSize: 13, color: '#d32f2f' }}>
             {dictError}
-            {dictError.includes('字典文件不存在') && (
+            {needsDictionary && (
               <Button size="small" sx={{ ml: 1, fontSize: 12 }} onClick={handlePickDictionary} disabled={dictLoading}>
                 选择 .mdx 字典文件
               </Button>

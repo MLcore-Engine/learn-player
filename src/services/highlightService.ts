@@ -1,8 +1,14 @@
 /**
- * highlightService.ts - 统一高亮服务
- * 封装所有 highlights 相关的 IPC 调用
+ * highlightService.ts - 统一高亮与讲解缓存服务
+ * 封装 highlights 学习记录及独立 explanation_cache 的 IPC 调用
  */
 import { ipcClient } from './ipcClient';
+import type {
+  CachedExplanation,
+  ExplanationCacheIdentity,
+  SaveExplanationCachePayload,
+  SaveExplanationCacheResult
+} from '../types/ai';
 import type {
   Highlight,
   CreateHighlightInput,
@@ -52,25 +58,39 @@ export async function getHighlight(id: string): Promise<HighlightResult> {
 }
 
 /**
- * 按 (videoPath, text) 精确查找已有讲解。
- *
- * highlights 的 UNIQUE(video_path, original_text) 保证同一视频下同一文本只有一行，
- * 因此命中即可直接复用 explanation，不必再打一次 LLM。
- * 任何失败都返回 null（缓存未命中），由调用方继续走正常 AI 流程。
+ * Only the context/language/model/prompt/origin cache is safe to reuse.
+ * Legacy highlights remain readable learning records but are never an implicit
+ * AI cache: their explanation may be another language, sense, or dictionary text.
  */
 export async function findCachedExplanation(
   videoPath: string,
-  text: string
+  text: string,
+  identity: ExplanationCacheIdentity
 ): Promise<string | null> {
   if (!text || !text.trim()) return null;
   try {
-    const r = await ipcClient.findHighlight({ videoPath: videoPath || '', text });
-    if (!r || 'error' in r) return null;
-    const explanation = (r as Highlight).explanation;
-    return explanation && explanation.trim() ? explanation : null;
+    const result: CachedExplanation | null | { error: string } = await ipcClient.getExplanationCache({
+      videoPath: videoPath || '',
+      text,
+      ...identity
+    });
+    if (!result || 'error' in result) return null;
+    return result.explanation && result.explanation.trim() ? result.explanation : null;
   } catch (error) {
     console.error('findCachedExplanation error:', error);
     return null;
+  }
+}
+
+/** Atomically stores the variant and records one canonical learning query. */
+export async function saveExplanationCache(
+  payload: SaveExplanationCachePayload
+): Promise<SaveExplanationCacheResult> {
+  try {
+    return await ipcClient.saveExplanationCache(payload);
+  } catch (error) {
+    console.error('saveExplanationCache error:', error);
+    return { error: (error as Error).message };
   }
 }
 

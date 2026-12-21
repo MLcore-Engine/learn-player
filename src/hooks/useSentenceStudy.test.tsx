@@ -55,6 +55,14 @@ it('recognizes a short region without publishing replacement video subtitles', a
   expect(result.current.clip?.text).toBe('Good morning.');
 });
 
+it('removes legacy subtitle formatting from an extracted sentence', async () => {
+  mockSubtitles = [{ start: 10, end: 14, text: '{\\fs16\\an2\\b0}中文\nI can hear it.' }];
+  const { result } = renderHook(useSentenceStudy);
+  await act(async () => { await result.current.capture(); });
+  expect(result.current.clip?.text).toBe('中文 I can hear it.');
+  expect(mockIpc.transcribeVideo).not.toHaveBeenCalled();
+});
+
 it('falls back to ASR when the playhead is in a gap beyond the nearby-cue window', async () => {
   mockSubtitles = [{ start: 8, end: 11, text: 'An earlier sentence.' }];
   mockPlayer.currentTime.mockReturnValue(20);

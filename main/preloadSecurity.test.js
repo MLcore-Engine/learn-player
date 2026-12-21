@@ -26,6 +26,14 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks());
 
+it('exposes explicit context-cache methods on the whitelisted bridge', async () => {
+  const payload = { videoPath: '/v/a.mp4', text: 'bank', context: { sentence: 'The bank was closed.', before: '', after: '' } };
+  await api.getExplanationCache(payload);
+  await api.saveExplanationCache({ ...payload, explanation: '银行' });
+  expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('getExplanationCache', payload);
+  expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('saveExplanationCache', { ...payload, explanation: '银行' });
+});
+
 it('never logs IPC arguments or error details that may contain credentials', async () => {
   await api.invoke('generateTTS', { text: 'hello', apiKey: 'renderer-secret' });
   mockIpcRenderer.invoke.mockRejectedValueOnce(new Error('request failed with renderer-secret'));

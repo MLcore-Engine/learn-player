@@ -22,6 +22,15 @@ interface LookupWordRawResult {
   success?: boolean;
   data?: string;
   error?: string;
+  code?: 'DICTIONARY_MISSING' | 'DICTIONARY_READ_FAILED' | 'WORD_NOT_FOUND' | 'INVALID_WORD';
+}
+
+/** Distinguish unavailable local dictionary data from a valid word miss. */
+export class DictionaryLookupError extends Error {
+  constructor(message: string, readonly needsDictionary = false) {
+    super(message);
+    this.name = 'DictionaryLookupError';
+  }
 }
 
 /**
@@ -210,7 +219,13 @@ class DictionaryService {
         };
       }
 
-      return null;
+      if (result?.code === 'WORD_NOT_FOUND' || result?.error === '未找到该单词') return null;
+      if (!result) throw new DictionaryLookupError('本地字典服务不可用');
+      const needsDictionary = result.code === 'DICTIONARY_MISSING' || result.code === 'DICTIONARY_READ_FAILED'
+        || result.error === '字典文件不存在';
+      const message = result.error || '本地字典查询失败';
+      throw new DictionaryLookupError(needsDictionary && result.code !== 'DICTIONARY_READ_FAILED'
+        ? '字典文件不存在，请先选择 .mdx 字典文件' : message, needsDictionary);
     } catch (error) {
       console.error('查询单词失败:', error);
       throw error;

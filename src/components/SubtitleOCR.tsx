@@ -1,79 +1,178 @@
-import React, { useState, type MutableRefObject } from 'react';
+import React, { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import type Player from 'video.js/dist/types/player';
 import { useVideo } from '../contexts/AppContext';
+import { useSubtitles } from '../contexts/SubtitleContext';
 import { recognizeSubtitleFromVideo } from '../utils/ocr';
+import { extractSubtitleAtTime, isSamePlaybackPosition } from '../utils/subtitleLookup';
 import type { OcrPayload } from '../hooks/useExplainFlow';
+
+export interface SubtitleOCRResultPayload extends OcrPayload {
+  /** Cue start time, or the captured frame time for OCR fallback. */
+  startTime?: number | null;
+}
 
 export interface SubtitleOCRProps {
   videoRef: MutableRefObject<HTMLVideoElement | null>;
-  onRecognize?: (payload: OcrPayload) => void;
+  onRecognize?: (payload: string | SubtitleOCRResultPayload) => void;
   isLoading?: boolean;
   hasExternalSubtitles?: boolean;
+  videoReady?: boolean;
 }
 
+const readCurrentTime = (
+  video: HTMLVideoElement,
+  player: Player | null
+): number => {
+  const nativeTime = video.currentTime;
+  if (Number.isFinite(nativeTime)) return nativeTime;
+  const playerTime = (player as unknown as { currentTime?: () => number } | null)?.currentTime?.();
+  return typeof playerTime === 'number' && Number.isFinite(playerTime) ? playerTime : Number.NaN;
+};
+
+const pauseVideo = (video: HTMLVideoElement, player: Player | null): void => {
+  try {
+    (player as unknown as { pause?: () => void } | null)?.pause?.();
+  } catch (error) {
+    console.warn('暂停播放器失败:', error);
+  }
+  try { video.pause(); } catch (error) { console.warn('暂停视频元素失败:', error); }
+};
+
 const SubtitleOCR = React.memo<SubtitleOCRProps>(
-  ({ videoRef, onRecognize, isLoading: externalLoading, hasExternalSubtitles }) => {
+  ({ videoRef, onRecognize, isLoading: externalLoading, hasExternalSubtitles, videoReady }) => {
     const [internalLoading, setInternalLoading] = useState<boolean>(false);
     const loading = externalLoading !== undefined ? externalLoading : internalLoading;
+    const { duration, isLoaded, playerRef, videoPath } = useVideo();
+    const { subtitles } = useSubtitles();
+    const isVideoReady = videoReady ?? (isLoaded || duration > 0);
+    const canExtractCue = Boolean(hasExternalSubtitles || subtitles.length > 0);
 
-    const { duration } = useVideo();
-    const isVideoReady = duration > 0;
+    const onRecognizeRef = useRef(onRecognize);
+    onRecognizeRef.current = onRecognize;
+    const subtitlesRef = useRef(subtitles);
+    subtitlesRef.current = subtitles;
+    const videoPathRef = useRef(videoPath);
+    videoPathRef.current = videoPath;
+    const requestRef = useRef(0);
+    const inFlightRef = useRef(false);
 
-    const handleRecognize = async (): Promise<void> => {
-      console.log('handleRecognize invoked, videoRef.current:', videoRef.current);
+    // A response from the previous video must never populate the current panel.
+    useEffect(() => {
+      if (!inFlightRef.current) return;
+      inFlightRef.current = false;
+      requestRef.current++;
+      setInternalLoading(false);
+      onRecognizeRef.current?.({ status: 'error', error: '视频已切换，请重新提取字幕' });
+    }, [videoPath]);
+
+    useEffect(() => () => {
+      requestRef.current++;
+      inFlightRef.current = false;
+    }, []);
+
+    const handleRecognize = useCallback(async (): Promise<void> => {
+      if (inFlightRef.current) return;
+      const video = videoRef.current;
       if (!isVideoReady) {
-        console.warn('SubtitleOCR: 视频未加载，无法进行OCR识别');
-        onRecognize && onRecognize({ status: 'error', error: '请先加载视频' });
+        onRecognizeRef.current?.({ status: 'error', error: '请先加载视频' });
+        return;
+      }
+      if (!video) {
+        onRecognizeRef.current?.({ status: 'error', error: '视频元素不可用' });
         return;
       }
 
-      if (!videoRef.current) {
-        console.error('SubtitleOCR: videoRef.current 为空');
-        onRecognize && onRecognize({ status: 'error', error: '视频元素不可用' });
+      const request = ++requestRef.current;
+      inFlightRef.current = true;
+      const path = videoPathRef.current;
+      const capturedTime = readCurrentTime(video, playerRef.current);
+      if (!Number.isFinite(capturedTime)) {
+        inFlightRef.current = false;
+        onRecognizeRef.current?.({ status: 'error', error: '无法获取当前播放位置，请稍后重试' });
         return;
       }
 
-      videoRef.current.pause();
-      await new Promise<void>(resolve => setTimeout(resolve, 200));
+      pauseVideo(video, playerRef.current);
 
-      if (!videoRef.current.videoWidth || !videoRef.current.videoHeight) {
-        console.warn('SubtitleOCR: 视频尺寸未就绪', {
-          videoWidth: videoRef.current.videoWidth,
-          videoHeight: videoRef.current.videoHeight,
-          readyState: videoRef.current.readyState
+      // Loaded SRT/VTT/ASR cues are authoritative: no screenshot, delay or API.
+      const direct = extractSubtitleAtTime(subtitlesRef.current, capturedTime);
+      if (direct) {
+        inFlightRef.current = false;
+        onRecognizeRef.current?.({ status: 'success', ...direct });
+        return;
+      }
+
+      const isCurrent = (): boolean => request === requestRef.current
+        && videoRef.current === video
+        && videoPathRef.current === path
+        && isSamePlaybackPosition(capturedTime, readCurrentTime(video, playerRef.current));
+
+      if (!video.videoWidth || !video.videoHeight) {
+        inFlightRef.current = false;
+        onRecognizeRef.current?.({
+          status: 'error',
+          error: '当前字幕时间没有可提取的字幕，且视频画面尚未就绪，请稍后重试'
         });
-        onRecognize && onRecognize({ status: 'error', error: '视频尺寸未就绪，请稍后重试' });
         return;
       }
 
-      onRecognize && onRecognize({ status: 'loading' });
-
-      if (externalLoading === undefined) {
-        setInternalLoading(true);
-      }
+      onRecognizeRef.current?.({ status: 'loading' });
+      if (externalLoading === undefined) setInternalLoading(true);
 
       try {
-        const result = (await recognizeSubtitleFromVideo(videoRef.current)).trim();
-        if (!result) {
-          console.warn('【OCR】未识别到文本');
-          onRecognize && onRecognize({ status: 'error', error: '未检测到字幕，请确认视频正在播放有字幕的画面，然后重试' });
-        } else {
-          console.log('【OCR】识别成功:', result);
-          onRecognize && onRecognize({ status: 'success', text: result });
+        // Give the paused frame a chance to paint before falling back to OCR.
+        await new Promise<void>(resolve => window.setTimeout(resolve, 200));
+        if (!isCurrent()) {
+          if (request === requestRef.current) {
+            onRecognizeRef.current?.({ status: 'error', error: '播放位置已变化，请重新提取字幕' });
+          }
+          return;
         }
-      } catch (err) {
-        console.error('OCR 识别失败', err);
-        onRecognize && onRecognize({ status: 'error', error: `识别失败: ${(err as Error)?.message || '未知错误'}` });
+        const lateDirectCue = extractSubtitleAtTime(subtitlesRef.current, capturedTime);
+        if (lateDirectCue) {
+          onRecognizeRef.current?.({ status: 'success', ...lateDirectCue });
+          return;
+        }
+
+        const result = (await recognizeSubtitleFromVideo(video, capturedTime)).trim();
+        if (!isCurrent()) {
+          if (request === requestRef.current) {
+            onRecognizeRef.current?.({ status: 'error', error: '播放位置已变化，识别结果已丢弃' });
+          }
+          return;
+        }
+        if (!result) {
+          onRecognizeRef.current?.({
+            status: 'error',
+            error: '当前时间没有可提取的字幕，画面中也未检测到字幕；请播放到有字幕的画面后重试'
+          });
+        } else {
+          onRecognizeRef.current?.({ status: 'success', text: result, startTime: capturedTime });
+        }
+      } catch (error) {
+        if (request !== requestRef.current) return;
+        if (!isCurrent()) {
+          onRecognizeRef.current?.({ status: 'error', error: '播放位置已变化，请重新提取字幕' });
+          return;
+        }
+        console.error('OCR 识别失败', error);
+        onRecognizeRef.current?.({
+          status: 'error',
+          error: `识别失败: ${(error as Error)?.message || '未知错误'}`
+        });
       } finally {
-        if (externalLoading === undefined) {
-          setInternalLoading(false);
+        if (request === requestRef.current) {
+          inFlightRef.current = false;
+          if (externalLoading === undefined) setInternalLoading(false);
         }
       }
-    };
+    }, [externalLoading, isVideoReady, playerRef, videoRef]);
 
     return (
       <div className="subtitle-ocr">
         <button
-          onClick={handleRecognize}
+          type="button"
+          onClick={() => void handleRecognize()}
           disabled={loading || !isVideoReady}
           style={{
             width: '100%',
@@ -91,16 +190,9 @@ const SubtitleOCR = React.memo<SubtitleOCRProps>(
             opacity: loading || !isVideoReady ? 0.7 : 1
           }}
         >
-          {loading ? '处理中...' : !isVideoReady ? '视频加载...' : hasExternalSubtitles ? '提取字幕' : '识别字幕'}
+          {loading ? '处理中...' : !isVideoReady ? '视频加载...' : canExtractCue ? '提取字幕' : '识别字幕'}
         </button>
       </div>
-    );
-  },
-  (prevProps, nextProps) => {
-    return (
-      prevProps.videoRef === nextProps.videoRef &&
-      prevProps.isLoading === nextProps.isLoading &&
-      prevProps.hasExternalSubtitles === nextProps.hasExternalSubtitles
     );
   }
 );

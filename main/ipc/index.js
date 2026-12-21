@@ -17,6 +17,8 @@ const { transcodeVideo } = require('../media/videoTranscoder');
 const { transcribeVideo, deriveAsrEndpoint } = require('../asr');
 const { extractSentenceAudio, saveSentence, getSavedSentences, readSentenceAudio } = require('../sentenceAudio');
 const { saveStudyPlan, getCurrentStudyPlan, updatePlanProgress } = require('../studyPlanStore');
+const { getExplanationCache, saveExplanationCache, upsertHighlight } = require('../explanationCache');
+const { saveDictationAttempt } = require('../dictationStore');
 const { resolveAiConfig, getApiKeyStatus, saveApiKey, redactSecret } = require('../services/credentialStore');
 const { isTrustedIpc } = require('../services/ipcSecurity');
 const {
@@ -164,6 +166,7 @@ function getCachedDatabase(database) {
 function normalizeSubtitleCues(parsed) {
   if (!Array.isArray(parsed)) return [];
   const cues = [];
+  const seen = new Set();
   for (const item of parsed) {
     if (!item || item.type !== 'cue' || !item.data || typeof item.data !== 'object') continue;
     const { start, end, text } = item.data;
@@ -171,9 +174,22 @@ function normalizeSubtitleCues(parsed) {
     if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
     if (start < 0 || end <= start) continue;
     if (typeof text !== 'string') continue;
-    const normalizedText = text.trim();
+    // Some SRT files were converted from ASS while retaining override blocks,
+    // e.g. {\fs16\an2\b0} and {\an8\}. Keep readable text and alignment.
+    let position;
+    const normalizedText = text.replace(/\{\\[^{}\r\n]*\}/g, block => {
+      const alignment = block.match(/\\an([1-9])(?=\\|\})/);
+      if (alignment) {
+        const value = Number(alignment[1]);
+        position = value >= 7 ? 'top' : value >= 4 ? 'middle' : undefined;
+      }
+      return '';
+    }).replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim();
     if (!normalizedText) continue;
-    cues.push({ start: start / 1000, end: end / 1000, text: normalizedText });
+    const key = JSON.stringify([start, end, normalizedText]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cues.push({ start: start / 1000, end: end / 1000, text: normalizedText, ...(position ? { position } : {}) });
   }
   cues.sort((a, b) => a.start - b.start || a.end - b.end);
   return cues;
@@ -1330,14 +1346,18 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   ipcMain.handle('lookupWord', async (event, word) => {
     try {
       if (!checkDictionaryFile(store)) {
-        throw new Error('字典文件不存在');
+        return { success: false, error: '字典文件不存在', code: 'DICTIONARY_MISSING' };
       }
 
+      const text = typeof word === 'string' ? word.trim() : '';
+      if (!text) return { success: false, error: '请输入有效单词', code: 'INVALID_WORD' };
       const dict = getDictionaryInstance(store);
-      const def = dict.lookup(word);
+      let def = dict.lookup(text);
+      const lower = text.toLocaleLowerCase('en-US');
+      if (!def?.definition && lower !== text) def = dict.lookup(lower);
 
       if (!def || !def.definition) {
-        return { success: false, error: '未找到该单词' };
+        return { success: false, error: '未找到该单词', code: 'WORD_NOT_FOUND' };
       }
 
       return {
@@ -1346,7 +1366,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
       };
     } catch (error) {
       console.error('字典查询失败:', error);
-      return { success: false, error: error.message };
+      return { success: false, error: `无法读取字典：${error.message}`, code: 'DICTIONARY_READ_FAILED' };
     }
   });
 
@@ -1364,8 +1384,10 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
   // 让用户自选 .mdx 字典文件；选择后写入 electron-store 并重置实例缓存
   ipcMain.handle('selectDictionaryFile', async () => {
     try {
+      const currentDictionary = resolveDictPath(store);
       const result = await dialog.showOpenDialog(getMainWindow(), {
         title: '选择 mdict 字典文件（.mdx）',
+        defaultPath: currentDictionary.isCustom ? currentDictionary.path : app.getPath('downloads'),
         properties: ['openFile'],
         filters: [{ name: 'MDict Dictionary', extensions: ['mdx'] }]
       });
@@ -1571,54 +1593,45 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     }
   });
 
+  ipcMain.handle('saveDictationAttempt', (event, attempt) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { success: false, error: '不受信任的 IPC 来源' };
+    if (!state.db) return { success: false, error: '数据库未初始化' };
+    try {
+      saveDictationAttempt(state.db, attempt);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  // Explicit context-aware cache reads never fall back to legacy highlights.
+  ipcMain.handle('getExplanationCache', (event, payload) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { error: '不受信任的 IPC 来源' };
+    try {
+      return getExplanationCache(getDb(), payload);
+    } catch (error) {
+      console.error('getExplanationCache error:', error.message);
+      return { error: error.message };
+    }
+  });
+
+  // Cache variant + canonical learning UPSERT are one atomic SQLite transaction.
+  ipcMain.handle('saveExplanationCache', (event, payload) => {
+    if (!isTrustedIpc(event, getMainWindow())) return { error: '不受信任的 IPC 来源' };
+    try {
+      return saveExplanationCache(getDb(), payload);
+    } catch (error) {
+      console.error('saveExplanationCache error:', error.message);
+      return { error: error.message };
+    }
+  });
+
   // createHighlight (UPSERT by video_path + original_text)
   ipcMain.handle('createHighlight', (event, highlightData) => {
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
     try {
-      const now = new Date().toISOString();
-      const {
-        video_path, video_title, start_time, end_time, original_text,
-        context_before, context_after, explanation, user_note,
-        language, status, ease, interval, repetitions, next_review, last_review
-      } = highlightData || {};
-
-      const text = (original_text || '').trim();
-      if (!text) return { error: 'original_text required' };
-
-      // OCR 场景 video_path 可能没传，统一存 '' 而不是 null（让 UNIQUE 索引可去重）
-      const vp = video_path || '';
-      const id = require('crypto').randomUUID();
-
-      db.prepare(`
-        INSERT INTO highlights (
-          id, video_path, video_title, start_time, end_time, original_text,
-          context_before, context_after, explanation, user_note, language,
-          status, ease, interval, repetitions, next_review, last_review,
-          query_count, last_queried_at, created_at, updated_at
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-        ON CONFLICT(video_path, original_text) DO UPDATE SET
-          query_count = query_count + 1,
-          last_queried_at = excluded.last_queried_at,
-          explanation = COALESCE(excluded.explanation, explanation),
-          language = COALESCE(excluded.language, language),
-          context_before = COALESCE(excluded.context_before, context_before),
-          context_after = COALESCE(excluded.context_after, context_after),
-          start_time = COALESCE(excluded.start_time, start_time),
-          end_time = COALESCE(excluded.end_time, end_time),
-          updated_at = excluded.updated_at
-      `).run(
-        id, vp, video_title || null, start_time ?? null, end_time ?? null,
-        text, context_before || null, context_after || null,
-        explanation || null, user_note || null, language || null,
-        status || 'learning', ease ?? 2.5, interval ?? 0, repetitions ?? 0,
-        next_review || null, last_review || null, now, now, now
-      );
-
-      const highlight = db.prepare(
-        'SELECT * FROM highlights WHERE video_path = ? AND original_text = ?'
-      ).get(vp, text);
+      const highlight = upsertHighlight(db, highlightData || {}, new Date().toISOString());
       return { success: true, id: highlight.id, highlight };
     } catch (error) {
       console.error('createHighlight error:', error);

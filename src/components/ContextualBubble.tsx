@@ -18,6 +18,8 @@ export interface ContextualBubbleProps {
   onDictionaryLookup?: (text: string) => void;
   /** 字典查询进行中 */
   dictLoading?: boolean;
+  dictionaryFeedback?: string;
+  onSelectDictionary?: () => void;
   onClose: () => void;
 }
 
@@ -34,6 +36,8 @@ const ContextualBubble: React.FC<ContextualBubbleProps> = ({
   loading = false,
   onDictionaryLookup,
   dictLoading = false,
+  dictionaryFeedback,
+  onSelectDictionary,
   onClose
 }) => {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -55,8 +59,8 @@ const ContextualBubble: React.FC<ContextualBubbleProps> = ({
       ref={ref}
       sx={{
         position: 'fixed',
-        left: Math.min(position.x, window.innerWidth - 280),
-        top: Math.min(position.y + 8, window.innerHeight - 120),
+        left: Math.max(4, Math.min(position.x, window.innerWidth - 280)),
+        top: Math.max(4, Math.min(position.y + 8, window.innerHeight - (dictionaryFeedback ? 310 : 120))),
         zIndex: 9999,
         backgroundColor: '#222',
         border: '1px solid #444',
@@ -74,6 +78,13 @@ const ContextualBubble: React.FC<ContextualBubbleProps> = ({
       <Box sx={{ fontSize: '12px', color: '#aaa', wordBreak: 'break-word', mb: 1 }}>
         "{text.length > 60 ? text.slice(0, 60) + '…' : text}"
       </Box>
+
+      {dictionaryFeedback && (
+        <Box role="status" sx={{ color: '#f3f7f6', fontSize: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 185, overflowY: 'auto' }}>
+          {dictionaryFeedback}
+        </Box>
+      )}
+      {onSelectDictionary && <Button size="small" disabled={dictLoading} onClick={onSelectDictionary} sx={{ color: '#a5d6a7' }}>选择本地字典</Button>}
 
       {/* 操作按钮行 */}
       <Box sx={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
