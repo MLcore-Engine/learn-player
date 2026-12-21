@@ -223,7 +223,8 @@ const useVideoJsPlayer = <TInfo = unknown>({
           html5: {
             nativeVideoTracks: true,
             nativeAudioTracks: true,
-            nativeTextTracks: true
+            // Render cues in the DOM so users can directly select or click English words.
+            nativeTextTracks: false
           },
           liveui: false,
           inactivityTimeout: 3000,

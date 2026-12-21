@@ -82,6 +82,7 @@ describe('OCRResultModal 字典查询', () => {
     await user.click(await screen.findByRole('button', { name: /字典/ }));
 
     expect(await screen.findByText('字典文件不存在')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '选择 .mdx 字典文件' })).toBeInTheDocument();
   });
 
   it('关闭时清空字典结果', async () => {

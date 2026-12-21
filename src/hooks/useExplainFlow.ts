@@ -1,8 +1,14 @@
-import { useCallback, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef } from 'react';
 import { useAI, useVideo } from '../contexts/AppContext';
+import { useSubtitles } from '../contexts/SubtitleContext';
 import aiService, { cancelAIStream } from '../services/aiService';
-import { createHighlight, findCachedExplanation } from '../services/highlightService';
+import { findCachedExplanation, saveExplanationCache } from '../services/highlightService';
+import { EXPLANATION_PROMPT_VERSION } from '../types/ai';
 import type { Language } from '../types/highlight';
+import {
+  buildExplanationContext,
+  resolveExplanationLookupKind
+} from '../utils/explanationContext';
 import { useThrottledTextSetter } from './useThrottledTextSetter';
 
 type OcrStatus = 'idle' | 'loading' | 'success' | 'error';
@@ -31,22 +37,55 @@ export interface UseExplainFlowResult {
   ocrError: string;
 }
 
+const validTime = (value: number | null | undefined): number | null =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+
 const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExplainFlowResult => {
   const [ocrModalOpen, setOcrModalOpen] = useState<boolean>(false);
   const [ocrResult, setOcrResult] = useState<string>('');
   const [ocrStatus, setOcrStatus] = useState<OcrStatus>('idle');
   const [ocrError, setOcrError] = useState<string>('');
   const [explainLoading, setExplainLoading] = useState<boolean>(false);
-  // 追踪正在进行的 explain 请求，防止返回字幕/并发请求后，旧流的 onDelta 回写
+  // Every request/video/cancellation gets a generation; stale async work may
+  // finish in the main process but must never write renderer state or records.
   const generationRef = useRef<number>(0);
   const inFlightRef = useRef<boolean>(false);
+  const inFlightKeyRef = useRef<string | null>(null);
   const streamRequestIdRef = useRef<string | null>(null);
   const { setSelectedText, setExplanation, setLoading: setAiLoading } = useAI();
-  const streamText = useThrottledTextSetter(setExplanation);
   const { isLoaded: isVideoLoaded, playerRef, videoPath } = useVideo();
+  const { subtitles } = useSubtitles();
+  const subtitlesRef = useRef(subtitles);
+  subtitlesRef.current = subtitles;
+  const streamText = useThrottledTextSetter(setExplanation);
+
+  const cancelExplain = useCallback((): void => {
+    generationRef.current++;
+    inFlightRef.current = false;
+    inFlightKeyRef.current = null;
+    const requestId = streamRequestIdRef.current;
+    streamRequestIdRef.current = null;
+    if (requestId) void cancelAIStream(requestId);
+    streamText.reset('');
+    setSelectedText('');
+    setExplainLoading(false);
+    setAiLoading(false);
+  }, [setAiLoading, setSelectedText, streamText]);
+
+  // A response for the previous video must not replace the new video's UI or
+  // increment its learning records, even if the old stream is still running.
+  useEffect(() => { cancelExplain(); }, [videoPath, cancelExplain]);
+
+  useEffect(() => () => {
+    generationRef.current++;
+    const requestId = streamRequestIdRef.current;
+    streamRequestIdRef.current = null;
+    if (requestId) void cancelAIStream(requestId);
+  }, []);
 
   const handleOCRRecognize = useCallback(
     (payload: string | OcrPayload): void => {
+      cancelExplain();
       if (typeof payload === 'string') {
         setOcrStatus('success');
         setOcrError('');
@@ -108,63 +147,93 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
       setOcrResult(recognizedText);
       setOcrModalOpen(true);
     },
-    [hasExternalSubtitles, playerRef]
+    [cancelExplain, hasExternalSubtitles, playerRef]
   );
 
   const handleExplain = useCallback(
     async (lang: Language, selectedText: string, startTimeFromSubtitle?: number | null): Promise<void> => {
-      // C2: 防止并发调用（双击、切换语言时旧请求还在跑）
-      if (inFlightRef.current) return;
-
-      const text = selectedText || ocrResult;
+      const text = (selectedText || ocrResult).trim();
       if (!text) {
         alert('没有可解释的文字');
         return;
       }
-      inFlightRef.current = true;
 
-      // H3: 每次 explain 分配一个 generation
+      const requestKey = JSON.stringify([videoPath || '', lang, text, startTimeFromSubtitle ?? null]);
+      // Preserve double-click protection, but allow a different language or
+      // selection to supersede the old request instead of leaving its stale answer.
+      if (inFlightRef.current && inFlightKeyRef.current === requestKey) return;
+      if (inFlightRef.current) {
+        generationRef.current++;
+        const previousRequestId = streamRequestIdRef.current;
+        streamRequestIdRef.current = null;
+        if (previousRequestId) void cancelAIStream(previousRequestId);
+        inFlightRef.current = false;
+      }
+
+      inFlightRef.current = true;
+      inFlightKeyRef.current = requestKey;
       const gen = ++generationRef.current;
+      const requestVideoPath = videoPath || '';
 
       setExplainLoading(true);
       setAiLoading(true);
       setSelectedText(text);
-      let streamSucceeded = false;
       try {
         streamText.reset('');
         const player = playerRef.current as unknown as { currentTime?: () => number } | null;
-        const currentTime = startTimeFromSubtitle ?? player?.currentTime?.() ?? null;
+        let playbackTime: number | null = null;
+        try {
+          playbackTime = validTime(player?.currentTime?.());
+        } catch (error) {
+          console.warn('读取播放时间失败，使用字幕选择时间:', error);
+        }
+        // Explicit subtitle selection wins; otherwise use actual playback.
+        const currentTime = validTime(startTimeFromSubtitle) ?? playbackTime;
+        const context = buildExplanationContext(subtitlesRef.current, currentTime);
+        if (!context.sentence && startTimeFromSubtitle == null && ocrStatus === 'success' && ocrResult.includes(text)) {
+          context.sentence = ocrResult;
+        }
+        const lookupKind = resolveExplanationLookupKind(text, context);
 
-        // 缓存优先：同一视频下同一文本之前讲解过，直接复用，不消耗 API 额度。
-        // 复用后仍走一次 createHighlight 的 UPSERT，把 query_count + 1，
-        // 保证「高频生词」统计不失真。
-        //
-        // 缓存只是优化，任何异常都必须降级为「未命中」继续走 AI，
-        // 绝不能让查缓存失败导致用户拿不到讲解。
+        // Cache reads must also work without credentials. Failure to resolve
+        // configuration degrades to the configured default model, never blocks
+        // an otherwise valid cached/offline explanation.
+        let model = aiService.getConfiguredModel();
+        try {
+          const config = await aiService.getApiConfig({ requireApiKey: false });
+          model = config.model || model;
+        } catch (error) {
+          console.warn('读取 AI 模型配置失败，使用默认缓存模型:', error);
+        }
+        if (gen !== generationRef.current) return;
+
+        const identity = {
+          context,
+          language: lang,
+          model,
+          promptVersion: EXPLANATION_PROMPT_VERSION,
+          origin: 'ai' as const,
+          lookupKind
+        };
         let cached: string | null = null;
         try {
-          cached = await findCachedExplanation(videoPath || '', text);
-        } catch (e) {
-          console.error('讲解缓存查询失败，降级为实时请求:', e);
-          cached = null;
+          cached = await findCachedExplanation(requestVideoPath, text, identity);
+        } catch (error) {
+          console.error('讲解缓存查询失败，降级为实时请求:', error);
         }
+        if (gen !== generationRef.current) return;
+
         if (cached) {
-          if (gen !== generationRef.current) return;
           streamText.flush();
           setExplanation(cached);
-          try {
-            const r = await createHighlight({
-              video_path: videoPath || '',
-              original_text: text,
-              start_time: currentTime ?? 0,
-              language: lang,
-              explanation: cached,
-              status: 'learning'
-            });
-            if (r && r.error) console.error('缓存命中后更新生词本失败:', r.error);
-          } catch (e) {
-            console.error('缓存命中后更新生词本失败:', e);
-          }
+          const saved = await saveExplanationCache({
+            videoPath: requestVideoPath,
+            text,
+            ...identity,
+            explanation: cached,
+            startTime: currentTime
+          });
+          if (saved.error) console.error('缓存命中后更新生词本失败:', saved.error);
           return;
         }
 
@@ -173,8 +242,6 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
           {
             onStart: (requestId: string) => {
               if (gen !== generationRef.current) {
-                // Cancelled while config/IPC was still starting: abort as soon
-                // as the main process gives us the id.
                 void cancelAIStream(requestId);
                 return;
               }
@@ -187,39 +254,38 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
           },
           {
             language: lang,
-            videoPath: videoPath || undefined,
-            currentTime
+            videoPath: requestVideoPath || undefined,
+            currentTime,
+            context,
+            lookupKind,
+            model
           }
         );
 
         if (gen !== generationRef.current) return;
         streamText.flush();
-        streamSucceeded = true;
+        setExplanation(explanation);
 
-        try {
-          const result = await createHighlight({
-            video_path: videoPath || '',
-            original_text: text,
-            start_time: currentTime ?? 0,
-            language: lang,
-            explanation,
-            status: 'learning'
-          });
-          if (result && result.error) {
-            console.error('自动保存生词本失败:', result.error);
-          }
-        } catch (e) {
-          console.error('自动保存生词本失败:', e);
-        }
+        // One atomic cache + highlight UPSERT per completed lookup. Cache
+        // failures do not hide a successful AI answer from the user.
+        const saved = await saveExplanationCache({
+          videoPath: requestVideoPath,
+          text,
+          ...identity,
+          explanation,
+          startTime: currentTime
+        });
+        if (saved.error) console.error('自动保存生词本失败:', saved.error);
       } catch (error) {
         console.error('AI解释失败:', error);
-        if (!streamSucceeded && gen === generationRef.current) {
+        if (gen === generationRef.current) {
           setSelectedText('');
           streamText.reset('');
         }
       } finally {
         if (gen === generationRef.current) {
           inFlightRef.current = false;
+          inFlightKeyRef.current = null;
           streamRequestIdRef.current = null;
           streamText.flush();
           setAiLoading(false);
@@ -227,19 +293,8 @@ const useExplainFlow = ({ hasExternalSubtitles }: UseExplainFlowOptions): UseExp
         }
       }
     },
-    [ocrResult, setAiLoading, setExplanation, setSelectedText, playerRef, videoPath, streamText]
+    [ocrResult, ocrStatus, setAiLoading, setExplanation, setSelectedText, playerRef, videoPath, streamText]
   );
-
-  const cancelExplain = useCallback((): void => {
-    generationRef.current++;
-    const requestId = streamRequestIdRef.current;
-    streamRequestIdRef.current = null;
-    if (requestId) void cancelAIStream(requestId);
-    inFlightRef.current = false;
-    streamText.reset('');
-    setExplainLoading(false);
-    setAiLoading(false);
-  }, [setAiLoading, streamText]);
 
   const handleCloseModal = useCallback((): void => {
     setOcrModalOpen(false);

@@ -5,19 +5,24 @@ import {
 import { Bookmark, BookmarkBorder, ContentCut, EditOutlined, ExpandMore, Headphones, Repeat } from '@mui/icons-material';
 import { useVideo, useTimeStats } from '../../contexts/AppContext';
 import { useListening } from '../../contexts/ListeningContext';
+import { useSubtitles } from '../../contexts/SubtitleContext';
 import type { SentenceStudy } from '../../hooks/useSentenceStudy';
 import type { SentenceClip } from '../../types/sentence';
 import dictionaryService, { formatDictionaryResult } from '../../utils/dictionaryService';
 import aiService from '../../services/aiService';
-import { createHighlight, findCachedExplanation } from '../../services/highlightService';
+import { createHighlight, findCachedExplanation, saveExplanationCache } from '../../services/highlightService';
+import { EXPLANATION_PROMPT_VERSION } from '../../types/ai';
+import type { ExplanationLookupKind, SaveExplanationCachePayload } from '../../types/ai';
 import { ipcClient } from '../../services/ipcClient';
 import ListeningControlBar, { formatListeningTime } from '../ListeningControlBar';
+import DictationPractice, { type DictationGradedAttempt } from '../DictationPractice';
+import type { DictationRecord } from '../../types/dictationRecord';
 
 const fileName = (source: string): string => source.split(/[/\\]/).pop() || source;
 const formatRange = (range: { start: number; end: number }): string =>
   `${formatListeningTime(range.start)} – ${formatListeningTime(range.end)}`;
 
-const SentenceAudio: React.FC<{ clip: SentenceClip; paused: boolean }> = ({ clip, paused }) => {
+const SentenceAudio: React.FC<{ clip: SentenceClip; paused: boolean; onPlaybackStarted?: () => void }> = ({ clip, paused, onPlaybackStarted }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const unregisterRef = useRef<(() => void) | null>(null);
   const { registerMedia } = useTimeStats();
@@ -26,6 +31,8 @@ const SentenceAudio: React.FC<{ clip: SentenceClip; paused: boolean }> = ({ clip
   const [repeat, setRepeat] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [audioError, setAudioError] = useState('');
+  const hasPlayedRef = useRef(false);
+  const practicing = Boolean(onPlaybackStarted);
 
   const bindAudio = React.useCallback((node: HTMLAudioElement | null) => {
     unregisterRef.current?.();
@@ -43,6 +50,13 @@ const SentenceAudio: React.FC<{ clip: SentenceClip; paused: boolean }> = ({ clip
   }, [speed, clip.audioBase64]);
 
   useEffect(() => setAudioError(''), [clip.audioBase64]);
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.pause();
+    audio.currentTime = 0;
+    hasPlayedRef.current = false;
+  }, [practicing, clip.audioBase64]);
 
   return (
     <Box sx={{ mt: 2 }}>
@@ -64,7 +78,7 @@ const SentenceAudio: React.FC<{ clip: SentenceClip; paused: boolean }> = ({ clip
         ref={bindAudio}
         aria-label="单句原声播放器"
         controls
-        loop={repeat}
+        loop={repeat && !onPlaybackStarted}
         preload="metadata"
         src={`data:audio/mpeg;base64,${clip.audioBase64}`}
         onPlay={() => {
@@ -74,6 +88,14 @@ const SentenceAudio: React.FC<{ clip: SentenceClip; paused: boolean }> = ({ clip
           }
           exitAll();
           if (isLoaded) playerRef.current?.pause();
+          if (!hasPlayedRef.current || (audioRef.current?.currentTime ?? 0) < 0.2) onPlaybackStarted?.();
+          hasPlayedRef.current = true;
+        }}
+        onEnded={() => {
+          const audio = audioRef.current;
+          if (!onPlaybackStarted || !repeat || paused || !audio) return;
+          audio.currentTime = 0;
+          void audio.play().catch(() => setAudioError('无法继续循环播放，请手动重听。'));
         }}
         onError={() => setAudioError('单句音频无法播放，请重新提取或打开收藏。')}
         style={{ width: '100%', display: 'block', height: 42 }}
@@ -83,38 +105,101 @@ const SentenceAudio: React.FC<{ clip: SentenceClip; paused: boolean }> = ({ clip
   );
 };
 
+type DefinitionSource = 'dictionary' | 'ai' | null;
+
 const SentenceText: React.FC<{ clip: SentenceClip; disabled: boolean; isSaved: boolean; onEdit: (text: string) => void }> = ({ clip, disabled, isSaved, onEdit }) => {
+  const { videoPath } = useVideo();
+  const { subtitles } = useSubtitles();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(clip.text);
   const [selected, setSelected] = useState('');
   const [definition, setDefinition] = useState('');
+  const [definitionSource, setDefinitionSource] = useState<DefinitionSource>(null);
   const [lookupError, setLookupError] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [needsDictionary, setNeedsDictionary] = useState(false);
   const [wordSaved, setWordSaved] = useState(false);
   const [wordSaving, setWordSaving] = useState(false);
   const generation = useRef(0);
+  const aiPayloadRef = useRef<SaveExplanationCachePayload | null>(null);
   useEffect(() => () => { generation.current++; }, []);
 
   const lookup = async (text: string, ai = false): Promise<void> => {
     const current = ++generation.current;
     setSelected(text);
     setDefinition('');
+    setDefinitionSource(null);
     setLookupError('');
     setNeedsDictionary(false);
     setWordSaved(false);
     setWordSaving(false);
+    aiPayloadRef.current = null;
     setLookupLoading(true);
     try {
       if (ai) {
-        const cached = await findCachedExplanation(clip.videoPath, text);
-        const result = cached || await aiService.getExplanation(text, { language: 'zh' });
-        if (generation.current === current) setDefinition(result);
+        // Context must belong to the clip's own video, even when reviewing a
+        // saved clip while a different movie is open.
+        const cues = clip.videoPath === videoPath ? subtitles : [];
+        const context = {
+          sentence: clip.text,
+          before: cues.findLast(cue => cue.end <= clip.start)?.text ?? '',
+          after: cues.find(cue => cue.start >= clip.end)?.text ?? ''
+        };
+        const lookupKind: ExplanationLookupKind = text.trim() === clip.text.trim() ? 'sentence' : 'word';
+        let model = aiService.getConfiguredModel();
+        try {
+          const config = await aiService.getApiConfig({ requireApiKey: false });
+          model = config.model || model;
+        } catch (error) {
+          console.warn('读取 AI 模型配置失败，使用默认缓存模型:', error);
+        }
+        if (generation.current !== current) return;
+
+        const identity = {
+          context,
+          language: 'zh' as const,
+          model,
+          promptVersion: EXPLANATION_PROMPT_VERSION,
+          origin: 'ai' as const,
+          lookupKind
+        };
+        let cached: string | null = null;
+        try {
+          cached = await findCachedExplanation(clip.videoPath, text, identity);
+        } catch (error) {
+          console.error('讲解缓存查询失败，降级到实时请求:', error);
+        }
+        if (generation.current !== current) return;
+
+        const result = cached || await aiService.getExplanation(text, {
+          language: 'zh', videoPath: clip.videoPath, currentTime: clip.start,
+          context, lookupKind, model
+        });
+        if (generation.current !== current) return;
+        setDefinition(result);
+        setDefinitionSource('ai');
+
+        // Keep the established explicit Save action in the single-sentence panel.
+        const payload: SaveExplanationCachePayload = {
+          videoPath: clip.videoPath,
+          videoTitle: fileName(clip.videoPath),
+          text,
+          ...identity,
+          explanation: result,
+          startTime: clip.start
+        };
+        aiPayloadRef.current = payload;
+        if (!cached) {
+          const saved = await saveExplanationCache({ ...payload, recordLearning: false });
+          if (saved.error) console.error('缓存 AI 讲解失败:', saved.error);
+        }
       } else {
+        // Local dictionary results never enter the AI explanation cache.
         const result = await dictionaryService.lookup(text);
         if (generation.current !== current) return;
         if (result) {
           setDefinition(formatDictionaryResult(result));
+          setDefinitionSource('dictionary');
         } else {
           const status = await ipcClient.getDictionaryStatus();
           if (generation.current !== current) return;
@@ -123,7 +208,10 @@ const SentenceText: React.FC<{ clip: SentenceClip; disabled: boolean; isSaved: b
         }
       }
     } catch (e) {
-      if (generation.current === current) setLookupError((e as Error).message || '查询失败，请重试');
+      if (generation.current === current) {
+        setNeedsDictionary(Boolean((e as { needsDictionary?: boolean }).needsDictionary));
+        setLookupError((e as Error).message || '查询失败，请重试');
+      }
     } finally {
       if (generation.current === current) setLookupLoading(false);
     }
@@ -145,17 +233,27 @@ const SentenceText: React.FC<{ clip: SentenceClip; disabled: boolean; isSaved: b
     const current = generation.current;
     setWordSaving(true);
     try {
-      const result = await createHighlight({
-        video_path: clip.videoPath,
-        video_title: fileName(clip.videoPath),
-        start_time: clip.start,
-        end_time: clip.end,
-        original_text: selected,
-        explanation: definition,
-        language: 'zh',
-        status: 'learning'
-      });
-      if (!result.success) throw new Error(result.error || '保存失败');
+      if (definitionSource === 'ai') {
+        const payload = aiPayloadRef.current;
+        if (!payload || wordSaved) {
+          if (generation.current === current) setWordSaved(true);
+          return;
+        }
+        const result = await saveExplanationCache(payload);
+        if (!result.success) throw new Error(result.error || '保存失败');
+      } else {
+        const result = await createHighlight({
+          video_path: clip.videoPath,
+          video_title: fileName(clip.videoPath),
+          start_time: clip.start,
+          end_time: clip.end,
+          original_text: selected,
+          explanation: definition,
+          language: 'zh',
+          status: 'learning'
+        });
+        if (!result.success) throw new Error(result.error || '保存失败');
+      }
       if (generation.current === current) setWordSaved(true);
     } catch (e) {
       if (generation.current === current) setLookupError((e as Error).message || '保存失败');
@@ -206,7 +304,7 @@ const SentenceText: React.FC<{ clip: SentenceClip; disabled: boolean; isSaved: b
           <Stack direction="row" flexWrap="wrap" gap={0.5} sx={{ mt: 1 }}>
             {needsDictionary && <Button size="small" onClick={() => void selectDictionary()}>选择字典文件</Button>}
             {!lookupLoading && (!definition || selected !== clip.text) && <Button size="small" variant="outlined" onClick={() => void lookup(selected, true)}>AI 解释</Button>}
-            {definition && <Button size="small" variant="outlined" disabled={wordSaved || wordSaving} onClick={() => void saveDefinition()}>{wordSaved ? '已保存' : selected === clip.text ? '保存解释' : '保存生词'}</Button>}
+            {definition && <Button size="small" variant="outlined" disabled={wordSaved || wordSaving || lookupLoading} onClick={() => void saveDefinition()}>{wordSaved ? '已保存' : selected === clip.text ? '保存解释' : '保存生词'}</Button>}
           </Stack>
         </Box>
       )}
@@ -221,11 +319,68 @@ const BUSY_LABEL: Record<NonNullable<SentenceStudy['busy']>, string> = {
   saving: '正在保存句子和音频…'
 };
 
-const SentenceTab: React.FC<{ study: SentenceStudy; onCapture: () => void }> = ({ study, onCapture }) => {
+const SentenceTab: React.FC<{ study: SentenceStudy; onCapture: () => void; onDictationModeChange?: (active: boolean) => void }> = ({ study, onCapture, onDictationModeChange }) => {
   const { videoPath, isLoaded } = useVideo();
   const { clip, busy, saved, isSaved, error, savedError, savedLoading, loadSaved, save, openSaved, editText, adjustClip } = study;
   const extracting = busy === 'recognizing' || busy === 'extracting' || busy === 'opening';
   const updatingSaved = Boolean(clip?.id);
+  const clipKey = clip ? JSON.stringify([clip.videoPath, clip.start, clip.end, clip.text]) : '';
+  const [practice, setPractice] = useState<{ id: string; clipKey: string; playCount: number } | null>(null);
+  const activePractice = practice?.clipKey === clipKey ? practice : null;
+  const dictating = Boolean(activePractice);
+  const [unsavedAttempts, setUnsavedAttempts] = useState<DictationRecord[]>([]);
+  const [savingAttempts, setSavingAttempts] = useState(false);
+  const [persistError, setPersistError] = useState('');
+  const savingAttemptsRef = useRef(false);
+
+  useEffect(() => {
+    if (practice && practice.clipKey !== clipKey) setPractice(null);
+  }, [practice, clipKey]);
+  useEffect(() => {
+    onDictationModeChange?.(dictating);
+    return () => onDictationModeChange?.(false);
+  }, [dictating, onDictationModeChange]);
+
+  const startPractice = (): void => {
+    const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    setPractice({ id, clipKey, playCount: 0 });
+  };
+  const onPlaybackStarted = React.useCallback(() => {
+    setPractice(previous => previous && { ...previous, playCount: previous.playCount + 1 });
+  }, []);
+
+  const persistAttempts = async (records: DictationRecord[]): Promise<void> => {
+    if (savingAttemptsRef.current) return;
+    savingAttemptsRef.current = true;
+    setSavingAttempts(true);
+    setPersistError('');
+    let remaining = records;
+    try {
+      for (const record of records) {
+        const result = await ipcClient.saveDictationAttempt(record);
+        if (!result.success) throw new Error(result.error || '保存失败');
+        remaining = remaining.slice(1);
+      }
+    } catch (error) {
+      setPersistError((error as Error).message || '听写记录保存失败');
+    } finally {
+      setUnsavedAttempts(remaining);
+      savingAttemptsRef.current = false;
+      setSavingAttempts(false);
+    }
+  };
+
+  const onGradedAttempt = (attempt: DictationGradedAttempt): void => {
+    if (!clip || !activePractice) return;
+    const record: DictationRecord = {
+      practiceId: activePractice.id, attemptNumber: attempt.attemptNumber, attemptKind: attempt.attemptKind,
+      clipId: clip.id, videoPath: clip.videoPath, start: clip.start, end: clip.end,
+      referenceText: attempt.referenceText, answerText: attempt.answerText,
+      correctCount: attempt.correctCount, referenceCount: attempt.referenceCount,
+      accuracy: attempt.accuracy, replayCount: attempt.replayCount, elapsedMs: attempt.elapsedMs
+    };
+    void persistAttempts([...unsavedAttempts, record]);
+  };
 
   useEffect(() => { void loadSaved(); }, [loadSaved]);
 
@@ -233,17 +388,29 @@ const SentenceTab: React.FC<{ study: SentenceStudy; onCapture: () => void }> = (
     <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 1.5, bgcolor: '#f4f6f8' }}>
       <Stack direction="row" justifyContent="space-between" alignItems="center" spacing={1} sx={{ mb: 1.5 }}>
         <Typography variant="subtitle1" fontWeight={700}>单句精听</Typography>
-        <Button variant="contained" size="small" startIcon={<ContentCut />} onClick={onCapture} disabled={!videoPath || !isLoaded || Boolean(busy)}>
+        <Button variant="contained" size="small" startIcon={<ContentCut />} onClick={onCapture} disabled={dictating || !videoPath || !isLoaded || Boolean(busy)}>
           提取当前句 · S
         </Button>
       </Stack>
       {busy && <Stack direction="row" alignItems="center" spacing={1} sx={{ mb: 1.5 }}><CircularProgress size={17} /><Typography variant="body2">{BUSY_LABEL[busy]}</Typography></Stack>}
       {error && <Alert severity="error" sx={{ mb: 1.5 }}>{error}</Alert>}
+      {persistError && <Alert severity="error" sx={{ mb: 1.5 }} action={<Button size="small" disabled={savingAttempts} onClick={() => void persistAttempts(unsavedAttempts)}>重试保存</Button>}>听写记录未保存：{persistError}</Alert>}
       {clip ? (
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
           <Typography variant="caption" color="text.secondary" display="block" noWrap title={clip.videoPath}>{fileName(clip.videoPath)}</Typography>
           <Typography variant="caption" color="text.secondary">{formatRange(clip)} · {(clip.end - clip.start).toFixed(1)} 秒</Typography>
-          <SentenceAudio clip={clip} paused={extracting} />
+          <SentenceAudio clip={clip} paused={extracting} onPlaybackStarted={dictating ? onPlaybackStarted : undefined} />
+          <Stack direction="row" sx={{ mt: 1.25 }}>
+            <Button variant={dictating ? 'outlined' : 'contained'} size="small" fullWidth disabled={Boolean(busy) || savingAttempts}
+              onClick={() => dictating ? setPractice(null) : startPractice()}>
+              {dictating ? '退出听写' : '开始盲听 / 听写'}
+            </Button>
+          </Stack>
+          {activePractice ? <Box sx={{ mt: 1.5 }}><DictationPractice
+            key={activePractice.id} referenceText={clip.text}
+            replayCount={Math.max(0, activePractice.playCount - 1)} onGradedAttempt={onGradedAttempt}
+            disabled={Boolean(busy) || savingAttempts}
+          /></Box> : <>
           <Stack direction="row" flexWrap="wrap" alignItems="center" gap={0.5} sx={{ mt: 1 }}>
             <Typography variant="caption" color="text.secondary" sx={{ mr: 0.5 }}>音频微调</Typography>
             <Button size="small" variant="outlined" disabled={Boolean(busy) || clip.start === 0}
@@ -256,6 +423,7 @@ const SentenceTab: React.FC<{ study: SentenceStudy; onCapture: () => void }> = (
               onClick={() => void adjustClip(0, -0.5)}>减尾音 0.5s</Button>
           </Stack>
           <SentenceText key={`${clip.videoPath}:${clip.text}`} clip={clip} disabled={Boolean(busy)} isSaved={isSaved || Boolean(clip.id)} onEdit={editText} />
+          </>}
           <Divider sx={{ my: 1.5 }} />
           <Button variant={isSaved ? 'outlined' : 'contained'} fullWidth size="medium" startIcon={isSaved ? <Bookmark /> : <BookmarkBorder />}
             disabled={Boolean(busy) || isSaved} onClick={() => void save()}>
@@ -269,6 +437,7 @@ const SentenceTab: React.FC<{ study: SentenceStudy; onCapture: () => void }> = (
         </Paper>
       )}
 
+      {!dictating && <>
       <Accordion disableGutters elevation={0} sx={{ mt: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: '8px !important', '&:before': { display: 'none' } }}>
         <AccordionSummary expandIcon={<ExpandMore />} aria-controls="video-listening-controls" id="video-listening-heading">
           <Typography variant="subtitle2">视频精听控制 · A/B</Typography>
@@ -298,6 +467,7 @@ const SentenceTab: React.FC<{ study: SentenceStudy; onCapture: () => void }> = (
           </ButtonBase>
         ))}
       </Stack>
+      </>}
     </Box>
   );
 };

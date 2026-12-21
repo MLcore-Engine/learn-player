@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import 'video.js/dist/video-js.css';
 import { AppProviders, VideoProviders, AIProviders } from './providers';
 import VideoContainer from './containers/VideoContainer';
@@ -12,6 +12,7 @@ import { useListeningShortcuts } from './hooks/useListeningShortcuts';
 import { SENTENCE_TAB } from './components/SidePanelTabs';
 import type { PlayerReadyInfo } from './components/VideoPlayer';
 import type Player from 'video.js/dist/types/player';
+import type { SubtitleTextSelection } from './utils/subtitleLookup';
 
 /**
  * 应用主容器组件 —— 使用钩子处理全局功能，不包含任何业务逻辑
@@ -26,12 +27,15 @@ const AppContent: React.FC = () => {
     setApiKey,
     setModelUrl,
     setShowInput: setShowApiKeyInput,
-    saveApiKey
+    saveApiKey,
+    fetchApiKey
   } = useApiKey();
 
   const { selectVideo } = useElectronIPC();
 
   const [hasExternalSubtitles, setHasExternalSubtitles] = useState<boolean>(false);
+  const [subtitleSelection, setSubtitleSelection] = useState<SubtitleTextSelection | null>(null);
+  const [dictationActive, setDictationActive] = useState(false);
   const [panelTab, setPanelTab] = useState(SENTENCE_TAB);
   const sentenceStudy = useSentenceStudy();
   const { capture } = sentenceStudy;
@@ -39,12 +43,22 @@ const AppContent: React.FC = () => {
     setPanelTab(SENTENCE_TAB);
     void capture();
   }, [capture]);
-  useListeningShortcuts(handleCaptureSentence, Boolean(sentenceStudy.busy));
+  useListeningShortcuts({
+    onSelectVideo: selectVideo,
+    onCaptureSentence: handleCaptureSentence,
+    capturingSentence: Boolean(sentenceStudy.busy) || dictationActive,
+    enabled: !showApiKeyInput
+  });
 
   const handlePlayerReady = useCallback((_player: Player, info?: PlayerReadyInfo): void => {
+    setSubtitleSelection(null);
     if (info && typeof info.hasExternalSubtitles === 'boolean') {
       setHasExternalSubtitles(info.hasExternalSubtitles);
     }
+  }, []);
+
+  const handleClearSubtitleSelection = useCallback((): void => {
+    setSubtitleSelection(null);
   }, []);
 
   const apiKeyProps = {
@@ -56,7 +70,11 @@ const AppContent: React.FC = () => {
     onApiKeyChange: setApiKey,
     onModelUrlChange: setModelUrl,
     onSave: saveApiKey,
-    onCancel: () => setShowApiKeyInput(false)
+    onRefresh: fetchApiKey,
+    onCancel: () => {
+      setApiKey('');
+      setShowApiKeyInput(false);
+    }
   };
 
   return (
@@ -75,11 +93,19 @@ const AppContent: React.FC = () => {
           overflow: 'hidden'
         }}
       >
-        <VideoContainer onPlayerReady={handlePlayerReady} onSubtitlesChange={setHasExternalSubtitles} onSelectVideo={selectVideo} />
+        <VideoContainer
+          onPlayerReady={handlePlayerReady}
+          onSubtitlesChange={setHasExternalSubtitles}
+          onSubtitleTextSelect={setSubtitleSelection}
+          dictationActive={dictationActive}
+          onSelectVideo={selectVideo}
+        />
 
         <AIProviders>
           <SidePanel hasExternalSubtitles={hasExternalSubtitles} panelTab={panelTab} onTabChange={setPanelTab}
-            sentenceStudy={sentenceStudy} onCaptureSentence={handleCaptureSentence} />
+            sentenceStudy={sentenceStudy} onCaptureSentence={handleCaptureSentence}
+            subtitleSelection={subtitleSelection} onClearSubtitleSelection={handleClearSubtitleSelection}
+            dictationActive={dictationActive} onDictationModeChange={setDictationActive} />
         </AIProviders>
       </div>
     </>
@@ -90,10 +116,6 @@ const AppContent: React.FC = () => {
  * 应用根组件 —— 提供所有 Provider 上下文
  */
 const App: React.FC = () => {
-  useEffect(() => {
-    document.title = 'lep';
-  }, []);
-
   return (
     <ErrorBoundary>
       <AppProviders>

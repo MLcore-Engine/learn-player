@@ -2,8 +2,8 @@
  * 主进程 IPC handler 集成测试（真实 SQLite，非 mock）
  *
  * 直接 require 生产代码 main/ipc/index.js，用注入的假 ipcMain 捕获 handler，
- * 再对真实 better-sqlite3 数据库调用它们。覆盖新增的 findHighlight（AI 讲解
- * 缓存的数据基础）以及 createHighlight 的 UPSERT 语义。
+ * 再对真实 better-sqlite3 数据库调用它们。覆盖 legacy findHighlight、
+ * context-aware explanation cache 以及 createHighlight 的 UPSERT 语义。
  *
  * 运行：CI=true npm test -- --testPathPattern=ipcIntegration
  *
@@ -123,11 +123,11 @@ function bootstrap(): {
 const ctx = bootstrap();
 const d: typeof describe = ctx ? describe : describe.skip;
 
-const invoke = (channel: string, payload?: unknown): any => {
+const invoke = (channel: string, payload?: unknown, event: unknown = { sender: ctx?.sender }): any => {
   if (!ctx) throw new Error('集成测试上下文未初始化');
   const h = ctx.handlers.get(channel);
   if (!h) throw new Error(`handler 未注册: ${channel}`);
-  return h({ sender: ctx.sender }, payload);
+  return h(event, payload);
 };
 
 /** 调用 ipcMain.on 注册的事件通道（如 loadSubtitle），返回 send 的调用记录 */
@@ -153,7 +153,7 @@ const emit = (channel: string, payload?: unknown): any[] => {
 d('主进程 IPC 集成测试', () => {
   beforeEach(() => {
     resetMediaAccess();
-    ctx?.db.exec('DELETE FROM review_logs; DELETE FROM highlights; DELETE FROM stories; DELETE FROM video_progress; DELETE FROM video_relocations; DELETE FROM learning_events; DELETE FROM global_usage; DELETE FROM daily_usage;');
+    ctx?.db.exec('DELETE FROM dictation_attempts; DELETE FROM explanation_cache; DELETE FROM review_logs; DELETE FROM highlights; DELETE FROM stories; DELETE FROM video_progress; DELETE FROM video_relocations; DELETE FROM learning_events; DELETE FROM global_usage; DELETE FROM daily_usage;');
   });
 
   afterAll(() => {
@@ -179,7 +179,7 @@ d('主进程 IPC 集成测试', () => {
     }
   });
 
-  describe('findHighlight（AI 讲解缓存的数据基础）', () => {
+  describe('findHighlight（legacy 学习记录兼容读取）', () => {
     it('同视频同文本能命中', () => {
       ctx!.db
         .prepare(
@@ -236,6 +236,110 @@ d('主进程 IPC 集成测试', () => {
     });
   });
 
+  describe('context-aware explanation cache IPC', () => {
+    const basePayload = () => ({
+      videoPath: '/v/a.mp4',
+      text: 'bank',
+      context: { sentence: 'The bank was closed.', before: 'We walked downtown.', after: 'So we went home.' },
+      language: 'zh',
+      model: 'step-5',
+      promptVersion: 'context-v1',
+      origin: 'ai',
+      lookupKind: 'word',
+      startTime: 10
+    });
+
+    it('keeps Chinese and English variants separate while preserving one learning identity', () => {
+      const base = basePayload();
+      expect(invoke('getExplanationCache', base)).toBeNull();
+
+      const zh = invoke('saveExplanationCache', { ...base, explanation: '中文：银行' });
+      expect(zh.success).toBe(true);
+      expect(invoke('getExplanationCache', base).explanation).toBe('中文：银行');
+      expect(invoke('getExplanationCache', { ...base, language: 'en' })).toBeNull();
+
+      const en = invoke('saveExplanationCache', { ...base, language: 'en', explanation: 'English: financial institution.' });
+      expect(en.highlight.id).toBe(zh.highlight.id);
+      expect(en.highlight.language).toBe('en');
+      expect(en.highlight.query_count).toBe(2);
+      expect(invoke('getExplanationCache', base).explanation).toBe('中文：银行');
+      expect(invoke('getExplanationCache', { ...base, language: 'en' }).explanation).toBe('English: financial institution.');
+      expect(ctx!.db.prepare('SELECT COUNT(*) AS count FROM explanation_cache').get().count).toBe(2);
+    });
+
+    it('does not increment query_count on reads and records one increment per completed lookup', () => {
+      const base = basePayload();
+      invoke('saveExplanationCache', { ...base, explanation: '银行' });
+      invoke('getExplanationCache', base);
+      invoke('getExplanationCache', base);
+      expect(ctx!.db.prepare('SELECT query_count FROM highlights').get().query_count).toBe(1);
+
+      invoke('saveExplanationCache', { ...base, explanation: '银行' });
+      expect(ctx!.db.prepare('SELECT query_count FROM highlights').get().query_count).toBe(2);
+    });
+
+    it('allows cache-only lookups without creating a learning card', () => {
+      const base = basePayload();
+      const cached = invoke('saveExplanationCache', { ...base, explanation: '银行', recordLearning: false });
+      expect(cached.success).toBe(true);
+      expect(invoke('getExplanationCache', base).explanation).toBe('银行');
+      expect(invoke('findHighlight', { videoPath: base.videoPath, text: base.text })).toBeNull();
+      const saved = invoke('saveExplanationCache', { ...base, explanation: '银行' });
+      expect(saved.highlight.query_count).toBe(1);
+    });
+
+    it('isolates multiple senses by exact current/neighboring context, model and origin', () => {
+      const base = basePayload();
+      invoke('saveExplanationCache', { ...base, explanation: '金融机构' });
+      expect(invoke('getExplanationCache', {
+        ...base, context: { sentence: 'The river bank was muddy.', before: 'It rained.', after: 'We stayed dry.' }
+      })).toBeNull();
+      expect(invoke('getExplanationCache', { ...base, model: 'step-4' })).toBeNull();
+      expect(invoke('getExplanationCache', { ...base, origin: 'dictionary' })).toBeNull();
+
+      invoke('saveExplanationCache', { ...base, origin: 'dictionary', explanation: '词典：银行' });
+      expect(invoke('getExplanationCache', base).explanation).toBe('金融机构');
+      expect(invoke('getExplanationCache', { ...base, origin: 'dictionary' }).explanation).toBe('词典：银行');
+    });
+
+    it('leaves legacy highlights readable but never treats them as safe cache entries', () => {
+      ctx!.db.prepare("INSERT INTO highlights(id, video_path, original_text, explanation, language) VALUES('legacy', '/v/a.mp4', 'bank', '旧中文讲解', 'zh')").run();
+      expect(invoke('findHighlight', { videoPath: '/v/a.mp4', text: 'bank' }).explanation).toBe('旧中文讲解');
+      expect(invoke('getExplanationCache', basePayload())).toBeNull();
+    });
+
+    it('rolls back cache and learning writes together through the IPC handler', () => {
+      ctx!.db.exec("CREATE TRIGGER fail_highlight BEFORE INSERT ON highlights BEGIN SELECT RAISE(ABORT, 'highlight failure'); END");
+      try {
+        expect(invoke('saveExplanationCache', { ...basePayload(), explanation: '银行' })).toEqual({ error: 'highlight failure' });
+        expect(ctx!.db.prepare('SELECT COUNT(*) AS count FROM explanation_cache').get().count).toBe(0);
+        expect(ctx!.db.prepare('SELECT COUNT(*) AS count FROM highlights').get().count).toBe(0);
+      } finally {
+        ctx!.db.exec('DROP TRIGGER fail_highlight');
+      }
+    });
+
+    it('validates explicit cache identity fields', () => {
+      expect(invoke('getExplanationCache', { videoPath: '/v/a.mp4', text: 'bank' })).toHaveProperty('error');
+      expect(invoke('saveExplanationCache', { ...basePayload(), language: 'fr', explanation: 'banque' })).toHaveProperty('error');
+      expect(invoke('getExplanationCache', basePayload(), { sender: {} })).toEqual({ error: '不受信任的 IPC 来源' });
+    });
+  });
+
+  it('saves graded dictation attempts through trusted IPC without duplicate history', () => {
+    const attempt = {
+      practiceId: 'practice', attemptNumber: 1, attemptKind: 'first', videoPath: '/v/a.mp4', start: 1, end: 3,
+      referenceText: 'I can hear it.', answerText: 'I hear it.', correctCount: 3, referenceCount: 4,
+      accuracy: 75, replayCount: 1, elapsedMs: 2000
+    };
+    expect(invoke('saveDictationAttempt', attempt, { sender: {} }).success).toBe(false);
+    expect(invoke('saveDictationAttempt', attempt)).toEqual({ success: true });
+    expect(invoke('saveDictationAttempt', attempt)).toEqual({ success: true });
+    expect(ctx!.db.prepare('SELECT * FROM dictation_attempts').all()).toEqual([
+      expect.objectContaining({ answer_text: attempt.answerText, accuracy: 75, attempt_kind: 'first', replay_count: 1 })
+    ]);
+  });
+
   describe('createHighlight 的 UPSERT 语义', () => {
     it('首次插入生成新行，query_count = 1', () => {
       invoke('createHighlight', {
@@ -269,9 +373,8 @@ d('主进程 IPC 集成测试', () => {
     });
   });
 
-  describe('端到端：讲解缓存全流程', () => {
-    it('第一次讲解写入 → 第二次同文本查询直接命中缓存', () => {
-      // 第一次：AI 流式讲解后落库
+  describe('legacy 学习记录 IPC 兼容', () => {
+    it('旧客户端仍可写入、读取并重复 UPSERT 同一学习对象', () => {
       invoke('createHighlight', {
         video_path: '/v/movie.mp4',
         original_text: 'serendipity',
@@ -279,12 +382,10 @@ d('主进程 IPC 集成测试', () => {
         status: 'learning'
       });
 
-      // 第二次：handleExplain 会先查缓存
       const cached = invoke('findHighlight', { videoPath: '/v/movie.mp4', text: 'serendipity' });
       expect(cached).not.toBeNull();
       expect(cached.explanation).toContain('serendipity');
 
-      // 命中后仍 UPSERT 一次，query_count 变为 2
       invoke('createHighlight', {
         video_path: '/v/movie.mp4',
         original_text: 'serendipity',
@@ -296,7 +397,7 @@ d('主进程 IPC 集成测试', () => {
       expect(row.query_count).toBe(2);
     });
 
-    it('缓存命中不应受 status 影响（archived 的词也能复用讲解）', () => {
+    it('旧学习记录读取不应受 status 影响（archived 的词仍可访问）', () => {
       invoke('createHighlight', {
         video_path: '/v/a.mp4',
         original_text: 'word',
@@ -491,6 +592,22 @@ d('主进程 IPC 集成测试', () => {
       // end 为开区间：共享边界命中后一条
       expect(findSubtitleAtTime(subtitles, 2.5)?.text).toBe('Second line');
       expect(findSubtitleAtTime(subtitles, 3.5)).toBeNull();
+      fs.unlinkSync(f);
+    });
+
+    it('cleans ASS override blocks in SRT, preserves bilingual lines and top positioning, and deduplicates identical cues', () => {
+      const f = write('.srt',
+        '1\n00:00:27,000 --> 00:00:29,000\n{\\fs16\\an2\\b0}中文\nLook ahead.\n\n' +
+        '2\n00:00:27,000 --> 00:00:29,000\n中文\nLook ahead.\n\n' +
+        '3\n00:03:56,680 --> 00:04:00,910\n{\\an8\\}餐厅\n\n' +
+        '4\n00:04:01,000 --> 00:04:02,000\n{laughs} {\\i1}Hello\\Nworld{\\i0}\n'
+      );
+      const sent = emit('loadSubtitle', { subtitlePath: f });
+      expect(sent[0].data.subtitles).toEqual([
+        { start: 27, end: 29, text: '中文\nLook ahead.' },
+        { start: 236.68, end: 240.91, text: '餐厅', position: 'top' },
+        { start: 241, end: 242, text: '{laughs} Hello\nworld' }
+      ]);
       fs.unlinkSync(f);
     });
 
@@ -717,6 +834,7 @@ d('主进程 IPC 集成测试', () => {
       const r = await invoke('lookupWord', 'glimpse');
       expect(r.success).toBe(false);
       expect(r.error).toBe('字典文件不存在');
+      expect(r.code).toBe('DICTIONARY_MISSING');
     });
   });
 

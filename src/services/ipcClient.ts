@@ -3,6 +3,7 @@
  * All IPC channel names are centralized here to avoid string literals in callers.
  */
 import { getElectronAPI, isElectronAvailable } from './electronApi';
+import type { DictationRecord } from '../types/dictationRecord';
 import type {
   ElectronAPI,
   IpcListener,
@@ -17,6 +18,9 @@ import type {
   RecentVideo,
   RelocateVideoResult,
   SaveApiKeyPayload,
+  SaveApiKeyResult,
+  MenuCommand,
+  MenuState,
   ApiKeyResult,
   PerformAIRequestResult,
   AbortAIStreamResult,
@@ -43,6 +47,12 @@ import type {
   SubmitReviewOptions,
   SubmitReviewResult
 } from '../types/highlight';
+import type {
+  CachedExplanation,
+  GetExplanationCachePayload,
+  SaveExplanationCachePayload,
+  SaveExplanationCacheResult
+} from '../types/ai';
 import type {
   StudyPlanRow,
   SaveStudyPlanPayload,
@@ -96,12 +106,15 @@ export const IPC_CHANNELS = {
     getHighlights: 'getHighlights',
     getHighlight: 'getHighlight',
     findHighlight: 'findHighlight',
+    getExplanationCache: 'getExplanationCache',
+    saveExplanationCache: 'saveExplanationCache',
     updateHighlight: 'updateHighlight',
     deleteHighlight: 'deleteHighlight',
     extractSentenceAudio: 'extractSentenceAudio',
     saveSentence: 'saveSentence',
     getSavedSentences: 'getSavedSentences',
     readSentenceAudio: 'readSentenceAudio',
+    saveDictationAttempt: 'saveDictationAttempt',
     getDueHighlights: 'getDueHighlights',
     submitReview: 'submitReview',
     getHighlightsStats: 'getHighlightsStats',
@@ -120,7 +133,8 @@ export const IPC_CHANNELS = {
   },
   send: {
     updateWatchTime: 'updateWatchTime',
-    loadSubtitle: 'loadSubtitle'
+    loadSubtitle: 'loadSubtitle',
+    menuStateChanged: 'menuStateChanged'
   },
   receive: {
     watchTime: 'watchTime',
@@ -130,6 +144,7 @@ export const IPC_CHANNELS = {
     subtitleLoaded: 'subtitleLoaded',
     videoSelectedFromMenu: 'videoSelectedFromMenu',
     openApiKeySettings: 'openApiKeySettings',
+    menuCommand: 'menuCommand',
     updateAvailable: 'update-available',
     updateDownloaded: 'update-downloaded',
     watchTimeUpdated: 'watchTimeUpdated',
@@ -216,6 +231,8 @@ export interface IpcClient {
   onVideoSelectedFromMenu: (listener: IpcListener) => () => void;
   onSubtitleLoaded: (listener: IpcListener) => () => void;
   onOpenApiKeySettings: (listener: IpcListener) => () => void;
+  onMenuCommand: (listener: (command: MenuCommand) => void) => () => void;
+  setMenuState: (state: MenuState) => void;
   onAiStream: (listener: IpcListener) => () => void;
   onAsrProgress: (listener: (payload: AsrProgressPayload) => void) => () => void;
   onConversionProgress: (listener: IpcListener) => () => void;
@@ -242,7 +259,7 @@ export interface IpcClient {
   abortTranscribe: (requestId: string) => Promise<AbortTranscribeResult>;
 
   getApiKey: () => Promise<ApiKeyResult | null>;
-  saveApiKey: (payload: SaveApiKeyPayload) => Promise<{ success?: boolean; error?: string }>;
+  saveApiKey: (payload: SaveApiKeyPayload) => Promise<SaveApiKeyResult>;
 
   exportLearningTodayPdf: (payload: ExportPdfPayload) => Promise<ExportPdfResult>;
 
@@ -264,12 +281,15 @@ export interface IpcClient {
   getHighlights: (options: GetHighlightsOptions) => Promise<Highlight[] | { error: string }>;
   getHighlight: (options: { id: string }) => Promise<Highlight | { error: string }>;
   findHighlight: (options: { videoPath: string; text: string }) => Promise<Highlight | null | { error: string }>;
+  getExplanationCache: (options: GetExplanationCachePayload) => Promise<CachedExplanation | null | { error: string }>;
+  saveExplanationCache: (options: SaveExplanationCachePayload) => Promise<SaveExplanationCacheResult>;
   updateHighlight: (options: { id: string } & Partial<Highlight>) => Promise<{ success?: boolean; error?: string }>;
   deleteHighlight: (options: { id: string }) => Promise<{ success?: boolean; error?: string }>;
   extractSentenceAudio: (range: ExtractSentenceAudioInput) => Promise<ExtractSentenceAudioResult>;
   saveSentence: (clip: SentenceClip) => Promise<SaveSentenceResult>;
   getSavedSentences: () => Promise<SavedSentencesResult>;
   readSentenceAudio: (id: string) => Promise<SentenceAudioResult>;
+  saveDictationAttempt: (attempt: DictationRecord) => Promise<{ success: boolean; error?: string }>;
   getDueHighlights: (options: GetDueHighlightsOptions) => Promise<Highlight[] | { error: string }>;
   submitReview: (options: SubmitReviewOptions) => Promise<SubmitReviewResult>;
   getHighlightsStats: () => Promise<HighlightsStats>;
@@ -294,6 +314,8 @@ export const ipcClient: IpcClient = {
   onVideoSelectedFromMenu: (listener) => on(IPC_CHANNELS.receive.videoSelectedFromMenu, listener),
   onSubtitleLoaded: (listener) => on(IPC_CHANNELS.receive.subtitleLoaded, listener),
   onOpenApiKeySettings: (listener) => on(IPC_CHANNELS.receive.openApiKeySettings, listener),
+  onMenuCommand: (listener) => on(IPC_CHANNELS.receive.menuCommand, (command) => listener(command as MenuCommand)),
+  setMenuState: (state) => send(IPC_CHANNELS.send.menuStateChanged, state),
   onAiStream: (listener) => on(IPC_CHANNELS.receive.aiStream, listener),
   onAsrProgress: (listener) => on(IPC_CHANNELS.receive.asrProgress, (payload) => listener(payload as AsrProgressPayload)),
   onConversionProgress: (listener) => on(IPC_CHANNELS.receive.conversionProgress, listener),
@@ -371,12 +393,15 @@ export const ipcClient: IpcClient = {
   getHighlights: (options) => invoke(IPC_CHANNELS.invoke.getHighlights, options),
   getHighlight: (options) => invoke(IPC_CHANNELS.invoke.getHighlight, options),
   findHighlight: (options) => invoke(IPC_CHANNELS.invoke.findHighlight, options),
+  getExplanationCache: (options) => invoke(IPC_CHANNELS.invoke.getExplanationCache, options),
+  saveExplanationCache: (options) => invoke(IPC_CHANNELS.invoke.saveExplanationCache, options),
   updateHighlight: (options) => invoke(IPC_CHANNELS.invoke.updateHighlight, options),
   deleteHighlight: (options) => invoke(IPC_CHANNELS.invoke.deleteHighlight, options),
   extractSentenceAudio: (range) => invoke(IPC_CHANNELS.invoke.extractSentenceAudio, range),
   saveSentence: (clip) => invoke(IPC_CHANNELS.invoke.saveSentence, clip),
   getSavedSentences: () => invoke(IPC_CHANNELS.invoke.getSavedSentences),
   readSentenceAudio: (id) => invoke(IPC_CHANNELS.invoke.readSentenceAudio, { id }),
+  saveDictationAttempt: (attempt) => invoke(IPC_CHANNELS.invoke.saveDictationAttempt, attempt),
   getDueHighlights: (options) => invoke(IPC_CHANNELS.invoke.getDueHighlights, options),
   submitReview: (options) => invoke(IPC_CHANNELS.invoke.submitReview, options),
   getHighlightsStats: () => invoke(IPC_CHANNELS.invoke.getHighlightsStats),

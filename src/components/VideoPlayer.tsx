@@ -206,7 +206,7 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
         console.log('【VideoPlayer】添加外挂字幕, 共', subtitles.length, '条');
         subtitles.forEach((cueObj, idx) => {
           try {
-            const { start, end, text } = cueObj;
+            const { start, end, text, position } = cueObj;
             if (
               typeof start !== 'number' ||
               typeof end !== 'number' ||
@@ -221,6 +221,12 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
 
             const VTTCueCtor = (window as unknown as { VTTCue: typeof VTTCue }).VTTCue;
             const cue = new VTTCueCtor(start, end, text);
+            if (position === 'top') cue.line = 0;
+            if (position === 'middle') {
+              cue.snapToLines = false;
+              cue.line = 50;
+              cue.lineAlign = 'center';
+            }
             extTrack.addCue(cue);
           } catch (e) {
             console.error(`添加第${idx}条字幕失败:`, e);

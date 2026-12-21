@@ -12,6 +12,7 @@ jest.mock('../services/ipcClient', () => ({ ipcClient: {
 const mockIpc = ipcClient as jest.Mocked<typeof ipcClient>;
 
 beforeEach(() => {
+  localStorage.clear();
   mockPath = '/video.mp4';
   mockIpc.isAvailable.mockReturnValue(true);
   mockIpc.onSubtitleLoaded.mockImplementation(listener => { mockOnLoaded = listener; return jest.fn(); });
@@ -34,4 +35,20 @@ it('a delayed automatic lookup cannot replace a manually selected subtitle', asy
   await act(async () => { finish('/video.srt'); });
   expect(mockIpc.loadSubtitle).toHaveBeenCalledTimes(1);
   expect(mockIpc.loadSubtitle).toHaveBeenCalledWith('/manual.srt', '/video.mp4');
+});
+
+it('shows English-only subtitles by default and restores the raw bilingual cues on request', () => {
+  const { result } = renderHook(useSubtitle);
+  const raw = [
+    { start: 1, end: 2, text: '中文\nHello.' },
+    { start: 2, end: 3, text: '只有中文。' }
+  ];
+  act(() => mockOnLoaded({ success: true, videoPath: '/video.mp4', subtitles: raw }));
+
+  expect(result.current.languageMode).toBe('english');
+  expect(result.current.subtitles).toEqual([{ start: 1, end: 2, text: 'Hello.' }]);
+
+  act(() => result.current.setLanguageMode('bilingual'));
+  expect(result.current.subtitles).toEqual(raw);
+  expect(localStorage.getItem('lep.subtitleLanguageMode')).toBe('bilingual');
 });

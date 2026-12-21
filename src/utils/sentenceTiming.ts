@@ -1,7 +1,7 @@
 import type { SubtitleCue } from '../hooks/useSubtitle';
 import { findSubtitleAtTime } from './subtitleTiming';
 
-const cleanText = (text: string): string => text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+const cleanText = (text: string): string => text.replace(/\{\\[^{}\r\n]*\}/g, '').replace(/\\[Nnh]/g, ' ').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
 const endsSentence = (text: string): boolean => /[.!?。！？][”’"')\]]*$/.test(text);
 
 /** Join nearby subtitle fragments when the next cue continues the same sentence. */

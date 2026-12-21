@@ -42,12 +42,15 @@ const allowedInvokeChannels = [
   'getHighlights',
   'getHighlight',
   'findHighlight',
+  'getExplanationCache',
+  'saveExplanationCache',
   'updateHighlight',
   'deleteHighlight',
   'extractSentenceAudio',
   'saveSentence',
   'getSavedSentences',
   'readSentenceAudio',
+  'saveDictationAttempt',
   'getDueHighlights',
   'submitReview',
   'getHighlightsStats',
@@ -69,6 +72,7 @@ const allowedInvokeChannels = [
 const allowedSendChannels = [
   'updateWatchTime',
   'loadSubtitle',
+  'menuStateChanged',
   'deleteLearningRecord',
   'getLearningStats'
 ];
@@ -81,6 +85,7 @@ const allowedReceiveChannels = [
   'subtitleLoaded',
   'videoSelectedFromMenu',
   'openApiKeySettings',
+  'menuCommand',
   'update-available',
   'update-downloaded',
   'watchTimeUpdated',
@@ -103,6 +108,7 @@ const HIGH_FREQUENCY_CHANNELS = new Set([
   'watchTimeUpdated',
   'conversion-progress',
   'conversion-complete',
+  'menuStateChanged',
   'getWatchTime',
   'updateWatchTime'
 ]);
@@ -124,7 +130,8 @@ function checkRateLimit(channel) {
   const validLimits = channelLimits.filter(time => now - time < RATE_LIMIT_WINDOW);
   
   // 如果超过限制，返回true
-  if (validLimits.length >= RATE_LIMIT_MAX) {
+  const limit = channel === 'menuStateChanged' ? 30 : RATE_LIMIT_MAX;
+  if (validLimits.length >= limit) {
     return true;
   }
   
@@ -246,7 +253,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // API Key相关
-  saveApiKey: ({ apiKey, modelUrl }) => ipcRenderer.invoke('saveApiKey', { apiKey, modelUrl }),
+  saveApiKey: ({ apiKey, modelUrl, clearApiKey }) => ipcRenderer.invoke('saveApiKey', { apiKey, modelUrl, clearApiKey }),
   getApiKey: () => ipcRenderer.invoke('getApiKey'),
   
   // ============== 具体功能 API (简化) ============== 
@@ -322,12 +329,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getHighlights: (params) => ipcRenderer.invoke('getHighlights', params),
   getHighlight: (params) => ipcRenderer.invoke('getHighlight', params),
   findHighlight: (params) => ipcRenderer.invoke('findHighlight', params),
+  getExplanationCache: (params) => ipcRenderer.invoke('getExplanationCache', params),
+  saveExplanationCache: (params) => ipcRenderer.invoke('saveExplanationCache', params),
   updateHighlight: (params) => ipcRenderer.invoke('updateHighlight', params),
   deleteHighlight: (params) => ipcRenderer.invoke('deleteHighlight', params),
   extractSentenceAudio: (range) => ipcRenderer.invoke('extractSentenceAudio', range),
   saveSentence: (clip) => ipcRenderer.invoke('saveSentence', clip),
   getSavedSentences: () => ipcRenderer.invoke('getSavedSentences'),
   readSentenceAudio: (params) => ipcRenderer.invoke('readSentenceAudio', params),
+  saveDictationAttempt: (attempt) => ipcRenderer.invoke('saveDictationAttempt', attempt),
   // SRS
   getDueHighlights: (params) => ipcRenderer.invoke('getDueHighlights', params),
   submitReview: (params) => ipcRenderer.invoke('submitReview', params),

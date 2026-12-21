@@ -1,0 +1,8 @@
+/* Video.js renders the active cue as text when nativeTextTracks is disabled.
+   Keep the player surface interactive while allowing selection of cue text. */
+.video-js .vjs-text-track-cue > div {
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}

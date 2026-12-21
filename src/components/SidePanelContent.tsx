@@ -6,8 +6,10 @@ import ReviewTab from './tabs/ReviewTab';
 import StatsTab from './tabs/StatsTab';
 import PlanTab from './tabs/PlanTab';
 import SummaryTab from './tabs/SummaryTab';
-import { SENTENCE_TAB } from './SidePanelTabs';
+import SubtitleTranscript from './SubtitleTranscript';
+import { SENTENCE_TAB, TRANSCRIPT_TAB } from './SidePanelTabs';
 import type { SentenceStudy } from '../hooks/useSentenceStudy';
+import type { Language } from '../types/highlight';
 
 export interface SidePanelContentProps {
   panelTab: number;
@@ -15,6 +17,8 @@ export interface SidePanelContentProps {
   onBackToSubtitle: () => void;
   sentenceStudy: SentenceStudy;
   onCaptureSentence: () => void;
+  onExplain?: (lang: Language, text: string, startTime?: number | null) => void;
+  onDictationModeChange?: (active: boolean) => void;
 }
 
 interface TabErrorBoundaryProps {
@@ -73,8 +77,8 @@ class TabErrorBoundary extends React.Component<TabErrorBoundaryProps, TabErrorBo
   }
 }
 
-// Tab 索引约定：0=解释, 1=复习, 2=统计, 3=计划, 4=总结
-const SidePanelContent: React.FC<SidePanelContentProps> = ({ panelTab, onTabChange, onBackToSubtitle, sentenceStudy, onCaptureSentence }) => {
+// Tab 索引约定：0=解释, 1=复习, 2=统计, 3=计划, 4=总结, 5=文稿, 6=单句
+const SidePanelContent: React.FC<SidePanelContentProps> = ({ panelTab, onTabChange, onBackToSubtitle, sentenceStudy, onCaptureSentence, onExplain, onDictationModeChange }) => {
   const [retryVersions, setRetryVersions] = useState<Record<number, number>>({});
   const summaryMountedRef = useRef(panelTab === 4);
   if (panelTab === 4) summaryMountedRef.current = true;
@@ -87,7 +91,7 @@ const SidePanelContent: React.FC<SidePanelContentProps> = ({ panelTab, onTabChan
   const renderTab = (): React.ReactNode => {
     switch (panelTab) {
       case SENTENCE_TAB:
-        return <SentenceTab study={sentenceStudy} onCapture={onCaptureSentence} />;
+        return <SentenceTab study={sentenceStudy} onCapture={onCaptureSentence} onDictationModeChange={onDictationModeChange} />;
       case 0:
         return <AIContainer onBackToSubtitles={onBackToSubtitle} />;
       case 1:
@@ -96,6 +100,8 @@ const SidePanelContent: React.FC<SidePanelContentProps> = ({ panelTab, onTabChan
         return <StatsTab onBackToSubtitle={onBackToSubtitle} onOpenReview={() => onTabChange(1)} />;
       case 3:
         return <PlanTab onBackToSubtitle={onBackToSubtitle} onOpenReview={() => onTabChange(1)} />;
+      case TRANSCRIPT_TAB:
+        return onExplain ? <SubtitleTranscript onExplain={onExplain} /> : null;
       default:
         return <AIContainer onBackToSubtitles={onBackToSubtitle} />;
     }

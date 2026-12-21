@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 
+const sourceIcon = path.join('assets', 'lep-icon-1024.png');
+
 // 确保目录存在
 const ensureDir = (dir) => {
   if (!fs.existsSync(dir)) {
@@ -11,7 +13,6 @@ const ensureDir = (dir) => {
 
 // 生成macOS图标
 const generateMacIcons = () => {
-  const sourceIcon = path.join('assets', 'favicon_le', 'android-chrome-512x512.png');
   const iconsetDir = path.join('assets', 'icon.iconset');
   
   ensureDir(iconsetDir);
@@ -31,7 +32,6 @@ const generateMacIcons = () => {
 
 // 生成Windows图标
 const generateWindowsIcons = () => {
-  const sourceIcon = path.join('assets', 'favicon_le', 'android-chrome-512x512.png');
   const sizes = [16, 32, 48, 64, 128, 256];
   const sizesStr = sizes.join(',');
   
@@ -41,7 +41,6 @@ const generateWindowsIcons = () => {
 
 // 生成Linux图标
 const generateLinuxIcons = () => {
-  const sourceIcon = path.join('assets', 'favicon_le', 'android-chrome-512x512.png');
   const sizes = [16, 32, 48, 64, 128, 256, 512];
   
   sizes.forEach(size => {
@@ -50,16 +49,22 @@ const generateLinuxIcons = () => {
   console.log('✅ Linux图标生成完成');
 };
 
+// 生成Web图标
+const generateWebIcon = () => {
+  ensureDir('public');
+  execSync(`convert ${sourceIcon} -resize 32x32 public/favicon.ico`);
+  console.log('✅ Web图标生成完成');
+};
+
 // 主函数
 const main = () => {
-  const sourceIcon = path.join('assets', 'favicon_le', 'android-chrome-512x512.png');
-
   if (!fs.existsSync(sourceIcon)) {
     console.error('❌ 源图标文件不存在！');
     process.exit(1);
   }
 
   ensureDir('assets');
+  generateWebIcon();
 
   // 根据操作系统生成对应的图标
   if (process.platform === 'darwin') {
