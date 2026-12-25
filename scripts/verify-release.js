@@ -78,6 +78,11 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function normalizeAsarEntry(entry, separator = path.sep) {
+  return entry.replace(/\\/g, '/').replace(/^\/+/, '').split('/').join(separator);
+}
+
+
 function readJson(file) {
   let source;
   try {
@@ -277,7 +282,7 @@ function verifyAsar(asarFile, { root = ROOT, version, buildDir = null } = {}) {
     assert(entries.has(file), `app.asar is missing required entry: ${file}`);
   }
 
-  const extract = entry => asar.extractFile(resolvedAsar, entry.replace(/^\/+/, ''));
+  const extract = entry => asar.extractFile(resolvedAsar, normalizeAsarEntry(entry));
   const packagedPackage = JSON.parse(extract('/package.json').toString('utf8'));
   const expectedVersion = version || packagedPackage.version;
   assert(packagedPackage.version === expectedVersion,
@@ -458,6 +463,7 @@ if (require.main === module) {
 module.exports = {
   RENDERER_MARKERS,
   REQUIRED_SOURCE_FILES,
+  normalizeAsarEntry,
   parseArgs,
   runCli,
   verifyAsar,

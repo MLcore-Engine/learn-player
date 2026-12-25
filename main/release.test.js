@@ -5,6 +5,7 @@ const path = require('node:path');
 const asar = require('@electron/asar');
 const { clean, prepareBuild } = require('../scripts/prepare-build');
 const {
+  normalizeAsarEntry,
   verifyAsar,
   verifyBuild,
   verifyDist,
@@ -198,4 +199,14 @@ describe('LEP 1.4.1 release delivery', () => {
     expect(release).toMatch(/needs:\s*quality/);
     expect(release).toMatch(/verify:release -- --dist dist/);
   });
+
+
+test('normalizes asar entry paths for native extraction APIs', () => {
+  expect(normalizeAsarEntry('/main/services/liveBrowserServer.js')).toBe(
+    path.join('main', 'services', 'liveBrowserServer.js')
+  );
+  expect(normalizeAsarEntry('\\main\\services\\liveBrowserServer.js', '\\')).toBe(
+    'main\\services\\liveBrowserServer.js'
+  );
+});
 });
