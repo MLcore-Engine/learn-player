@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useState } from 'react';
 import { useTimeStats, useVideo } from '../contexts/AppContext';
-import { Box } from '@mui/material';
+import { Box, Button, Typography } from '@mui/material';
 import { ThemeProvider } from '@mui/material/styles';
 import { learningTheme } from './LearningPanel';
 import SidePanelHeader from './SidePanelHeader';
@@ -13,6 +13,9 @@ import type { SubtitleOCRResultPayload } from './SubtitleOCR';
 import type { SentenceStudy } from '../hooks/useSentenceStudy';
 import type { Language } from '../types/highlight';
 import type { SubtitleTextSelection } from '../utils/subtitleLookup';
+import type { SubtitleCue } from '../hooks/useSubtitle';
+import { splitBilingualCue } from '../utils/liveSubtitles';
+import type { LiveReviewCard, LiveStoryCard } from '../types/live';
 
 export interface SidePanelProps {
   hasExternalSubtitles: boolean;
@@ -24,12 +27,24 @@ export interface SidePanelProps {
   onClearSubtitleSelection?: () => void;
   dictationActive?: boolean;
   onDictationModeChange?: (active: boolean) => void;
+  /** Hidden in portrait without unmounting, so AI/useExplainFlow state survives. */
+  hidden?: boolean;
+  getLiveCue?: () => SubtitleCue | null;
+  portraitWorkspace?: boolean;
+  onCloseWorkspace?: () => void;
+  onLiveReviewChange?: (card: LiveReviewCard | null) => void;
+  onLiveStoryChange?: (story: LiveStoryCard | null) => void;
+}
+
+export interface SidePanelHandle {
+  lookupWord: (word: string) => void;
+  explainSentence: () => void;
 }
 
 /**
  * 侧边面板组件 —— 集成各个子容器组件
  */
-const SidePanel = React.memo<SidePanelProps>(({ hasExternalSubtitles, panelTab, onTabChange, sentenceStudy, onCaptureSentence, subtitleSelection, onClearSubtitleSelection, dictationActive, onDictationModeChange }) => {
+const SidePanel = React.memo(forwardRef<SidePanelHandle, SidePanelProps>(({ hasExternalSubtitles, panelTab, onTabChange, sentenceStudy, onCaptureSentence, subtitleSelection, onClearSubtitleSelection, dictationActive, onDictationModeChange, hidden = false, getLiveCue, portraitWorkspace = false, onCloseWorkspace, onLiveReviewChange, onLiveStoryChange }, ref) => {
   const { totalTime, sessionTime } = useTimeStats();
   const { playerRef, videoRef, videoPath } = useVideo();
   const { width, isDragging, handleDragStart } = useResizablePanel();
@@ -86,6 +101,19 @@ const SidePanel = React.memo<SidePanelProps>(({ hasExternalSubtitles, panelTab, 
     void handleExplain(lang, text, effectiveStartTime);
   }, [cancelExplain, handleExplain, onClearSubtitleSelection, onTabChange, playerRef, recognitionStartTime, videoRef]);
 
+  useImperativeHandle(ref, () => ({
+    lookupWord: (word: string): void => {
+      const text = word.trim();
+      if (!text) return;
+      handleLookup('zh', text, getLiveCue?.()?.start);
+    },
+    explainSentence: (): void => {
+      const cue = getLiveCue?.();
+      const text = splitBilingualCue(cue ?? null).english;
+      if (cue && text) handleLookup('zh', text, cue.start);
+    }
+  }), [getLiveCue, handleLookup]);
+
   const timeStatsProps = {
     totalTime,
     sessionTime
@@ -98,15 +126,20 @@ const SidePanel = React.memo<SidePanelProps>(({ hasExternalSubtitles, panelTab, 
         width,
         borderLeft: '1px solid #444',
         backgroundColor: 'background.default',
-        display: 'flex',
+        display: hidden ? 'none' : 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
         position: 'relative',
-        height: '100%', flexShrink: 0
+        height: '100%', flexShrink: 0,
+        ...(portraitWorkspace ? { position: 'absolute', top: 'min(28%, 220px)', bottom: 56, left: 8, right: 8, width: 'auto', height: 'auto', zIndex: 35, border: '1px solid #81a5a0', borderRadius: 2, boxShadow: 8 } : {})
       }}
     >
       {/* 拖动条 */}
-      <Box data-side-panel-resize
+      {portraitWorkspace && <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 1.25, py: 0.5, bgcolor: 'background.paper', borderBottom: '1px solid', borderColor: 'divider' }}>
+        <Typography color="primary.dark" fontWeight={700} variant="body2">学习工具</Typography>
+        <Button size="small" onClick={onCloseWorkspace}>返回直播画面</Button>
+      </Box>}
+      {!portraitWorkspace && <Box data-side-panel-resize
         sx={{
           position: 'absolute',
           left: 0,
@@ -121,13 +154,13 @@ const SidePanel = React.memo<SidePanelProps>(({ hasExternalSubtitles, panelTab, 
           }
         }}
         onMouseDown={handleDragStart}
-      />
+      />}
       <SidePanelHeader
         explainLoading={explainLoading}
         hasExternalSubtitles={hasExternalSubtitles}
         isVideoLoaded={isVideoLoaded}
         ocrLoading={ocrLoading}
-        ocrModalOpen={ocrModalOpen && panelTab === 0}
+        ocrModalOpen={ocrModalOpen && panelTab === 0 && !hidden}
         ocrResult={ocrResult}
         recognitionStartTime={recognitionStartTime}
         dictationActive={dictationActive}
@@ -148,6 +181,8 @@ const SidePanel = React.memo<SidePanelProps>(({ hasExternalSubtitles, panelTab, 
         sentenceStudy={sentenceStudy}
         onCaptureSentence={onCaptureSentence}
         onDictationModeChange={onDictationModeChange}
+        onLiveReviewChange={onLiveReviewChange}
+        onLiveStoryChange={onLiveStoryChange}
         onExplain={handleLookup}
         onBackToSubtitle={() => {
           cancelExplain();
@@ -155,7 +190,7 @@ const SidePanel = React.memo<SidePanelProps>(({ hasExternalSubtitles, panelTab, 
         }}
       />
 
-      {!dictationActive && subtitleSelection && (
+      {!hidden && !dictationActive && subtitleSelection && (
         <SubtitleLookupBubble
           key={`${subtitleSelection.startTime}:${subtitleSelection.text}`}
           text={subtitleSelection.text}
@@ -173,7 +208,7 @@ const SidePanel = React.memo<SidePanelProps>(({ hasExternalSubtitles, panelTab, 
     </Box>
     </ThemeProvider>
   );
-});
+}));
 
 SidePanel.displayName = 'SidePanel';
 

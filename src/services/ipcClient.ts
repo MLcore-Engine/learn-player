@@ -61,6 +61,7 @@ import type {
   UpdatePlanProgressResult
 } from '../types/plan';
 import type { ExtractSentenceAudioInput, ExtractSentenceAudioResult, SentenceClip, SentenceAudioResult, SaveSentenceResult, SavedSentencesResult } from '../types/sentence';
+import type { LiveMode, LiveSettings, LiveSnapshot, LiveState, LiveStateResult } from '../types/live';
 import type {
   StoryRow,
   GenerateTTSPayload,
@@ -129,12 +130,18 @@ export const IPC_CHANNELS = {
     getStories: 'getStories',
     getStory: 'getStory',
     deleteStory: 'deleteStory',
-    downloadStoryFile: 'downloadStoryFile'
+    downloadStoryFile: 'downloadStoryFile',
+    getLiveState: 'getLiveState',
+    setLiveMode: 'setLiveMode',
+    setLiveSettings: 'setLiveSettings',
+    setLiveOutputOpen: 'setLiveOutputOpen',
+    setLiveBrowserOutputOpen: 'setLiveBrowserOutputOpen'
   },
   send: {
     updateWatchTime: 'updateWatchTime',
     loadSubtitle: 'loadSubtitle',
-    menuStateChanged: 'menuStateChanged'
+    menuStateChanged: 'menuStateChanged',
+    publishLiveSnapshot: 'publishLiveSnapshot'
   },
   receive: {
     watchTime: 'watchTime',
@@ -154,7 +161,8 @@ export const IPC_CHANNELS = {
     aiStream: 'ai-stream',
     asrProgress: 'asr-progress',
     conversionProgress: 'conversion-progress',
-    conversionComplete: 'conversion-complete'
+    conversionComplete: 'conversion-complete',
+    liveStateChanged: 'liveStateChanged'
   }
 } as const;
 
@@ -239,6 +247,14 @@ export interface IpcClient {
   onConversionComplete: (listener: IpcListener) => () => void;
   removeAllListeners: (channel: string) => void;
 
+  getLiveState: () => Promise<LiveStateResult>;
+  setLiveMode: (mode: LiveMode) => Promise<LiveStateResult>;
+  setLiveSettings: (settings: Partial<LiveSettings>) => Promise<LiveStateResult>;
+  setLiveOutputOpen: (open: boolean) => Promise<LiveStateResult>;
+  setLiveBrowserOutputOpen: (open: boolean) => Promise<LiveStateResult>;
+  publishLiveSnapshot: (snapshot: LiveSnapshot) => void;
+  onLiveState: (listener: (state: LiveState) => void) => () => void;
+
   selectVideo: () => Promise<SelectVideoResult>;
   selectSubtitle: (videoPath: string) => Promise<SelectSubtitleResult>;
   extractFrame: (videoPath: string, timestamp: number) => Promise<ExtractFrameResult>;
@@ -321,6 +337,13 @@ export const ipcClient: IpcClient = {
   onConversionProgress: (listener) => on(IPC_CHANNELS.receive.conversionProgress, listener),
   onConversionComplete: (listener) => on(IPC_CHANNELS.receive.conversionComplete, listener),
   removeAllListeners: (channel) => removeAllListeners(channel),
+  getLiveState: () => invoke(IPC_CHANNELS.invoke.getLiveState),
+  setLiveMode: (mode) => invoke(IPC_CHANNELS.invoke.setLiveMode, mode),
+  setLiveSettings: (settings) => invoke(IPC_CHANNELS.invoke.setLiveSettings, settings),
+  setLiveOutputOpen: (open) => invoke(IPC_CHANNELS.invoke.setLiveOutputOpen, open),
+  setLiveBrowserOutputOpen: (open) => invoke(IPC_CHANNELS.invoke.setLiveBrowserOutputOpen, open),
+  publishLiveSnapshot: (snapshot) => getElectronAPI().publishLiveSnapshot(snapshot),
+  onLiveState: (listener) => on(IPC_CHANNELS.receive.liveStateChanged, (state) => listener(state as LiveState)),
 
   selectVideo: async () => {
     const result = await invoke<SelectVideoRawResult>(IPC_CHANNELS.invoke.selectVideo);

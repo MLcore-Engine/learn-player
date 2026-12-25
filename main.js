@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, protocol, shell, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, protocol, shell, nativeImage, screen, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -20,9 +20,11 @@ const Store = require('electron-store'); // 引入electron-store用于保存配�
 const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 const { registerIpcHandlers } = require('./main/ipc');
-const { startVideoServer } = require('./main/services/videoServer');
+const { startVideoServer, getVideoServerPort } = require('./main/services/videoServer');
 const { isTrustedAppUrl, isTrustedIpc } = require('./main/services/ipcSecurity');
 const { buildMenuTemplate, syncMenuState } = require('./main/appMenu');
+const { createLiveManager } = require('./main/liveWindow');
+const { createLiveBrowserServer } = require('./main/services/liveBrowserServer');
 
 // 注册为安全协议，支持流媒体加载
 protocol.registerSchemesAsPrivileged([{ scheme: 'lep', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, bypassCSP: true } }]);
@@ -33,7 +35,8 @@ console.log('配置存储路径:', store.path);
 
 const state = {
   mainWindow: null,
-  db: null
+  db: null,
+  liveManager: null
 };
 
 registerIpcHandlers({
@@ -187,6 +190,30 @@ app.whenReady().then(async () => {
 
   console.log('最终加载URL:', startUrl); // 保留此关键日志
 
+  let lastMenuState = {};
+  let syncLiveMenu = () => {};
+  const liveManager = createLiveManager({
+    BrowserWindow,
+    ipcMain,
+    screen,
+    store,
+    isTrustedIpc,
+    getMainWindow: () => state.mainWindow,
+    getStartUrl: () => startUrl,
+    getVideoServerPort,
+    browserServer: createLiveBrowserServer({ buildDir: path.join(__dirname, 'build'), getVideoServerPort, store }),
+    onStateChange: () => syncLiveMenu()
+  });
+  state.liveManager = liveManager;
+  liveManager.register(mainWindow);
+  syncLiveMenu = () => syncMenuState(Menu.getApplicationMenu(), {
+    ...lastMenuState,
+    liveMode: liveManager.getState().mode,
+    outputOpen: liveManager.getState().outputOpen,
+    browserOutputOpen: liveManager.getState().browserOutputOpen,
+    livePrivacy: liveManager.getState().settings.privacy
+  });
+
   mainWindow.loadURL(startUrl)
     .then(() => {
       console.log(`成功加载URL: ${startUrl}`); // 保留
@@ -234,6 +261,7 @@ app.whenReady().then(async () => {
   
   mainWindow.on('closed', () => {
     console.log('窗口已关闭');
+    liveManager.dispose();
     mainWindow = null;
     state.mainWindow = null;
     syncMenuState(Menu.getApplicationMenu());
@@ -298,18 +326,41 @@ app.whenReady().then(async () => {
     }),
     onUpdate: () => void checkUpdate(),
     onHelp: () => void openLink('https://github.com/MLcore-Engine/learn-player#readme'),
-    onFeedback: () => void openLink('https://github.com/MLcore-Engine/learn-player/issues')
+    onFeedback: () => void openLink('https://github.com/MLcore-Engine/learn-player/issues'),
+    onToggleLiveMode: () => {
+      const current = liveManager.getState().mode;
+      void liveManager.setMode(current === 'portrait' ? 'desktop' : 'portrait').then(syncLiveMenu);
+    },
+    onToggleLiveOutput: () => {
+      liveManager.setOutputOpen(!liveManager.getState().outputOpen);
+      syncLiveMenu();
+    },
+    onToggleBrowserOutput: async () => {
+      const response = await liveManager.setBrowserOutputOpen(!liveManager.getState().browserOutputOpen);
+      if (!response.success) await showMessage({ type: 'warning', message: response.error, buttons: ['确定'] });
+      syncLiveMenu();
+    },
+    onCopyBrowserOutput: () => {
+      const url = liveManager.getBrowserOutputUrl();
+      if (url) clipboard.writeText(url);
+    },
+    onToggleLivePrivacy: () => {
+      liveManager.setSettings({ privacy: !liveManager.getState().settings.privacy });
+      syncLiveMenu();
+    }
   }));
   Menu.setApplicationMenu(menu);
   ipcMain.on('menuStateChanged', (event, payload) => {
     if (!isTrustedIpc(event, mainWindow)) return;
-    syncMenuState(menu, {
+    lastMenuState = {
       hasVideo: payload?.hasVideo === true,
       isLoaded: payload?.isLoaded === true,
       settingsOpen: payload?.settingsOpen === true,
       capturing: payload?.capturing === true
-    });
+    };
+    syncLiveMenu();
   });
+  syncLiveMenu();
 
   // 检查更新(仅在生产环境)
   //
@@ -328,6 +379,7 @@ app.whenReady().then(async () => {
 
 app.on('will-quit', () => {
   console.log('应用即将退出');
+  state.liveManager?.dispose();
   if (db) {
     db.close();
     console.log('数据库连接已关闭');

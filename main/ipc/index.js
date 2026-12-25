@@ -9,6 +9,7 @@ const { getVideoServerPort, startVideoServer } = require('../services/videoServe
 const review = require('../review');
 const learningTime = require('../learningTime');
 const { getDailyLearningStats } = require('../dailyLearningStats');
+const dailyLearningQueries = require('../dailyLearningQueries');
 const { buildVideoCacheKey, createVideoCacheManager } = require('../videoCache');
 const { createMediaProbeCache } = require('../mediaProbe');
 const { decideVideoStrategy: decideVideoStrategyFromProbe } = require('../media/videoStrategy');
@@ -16,7 +17,7 @@ const { getFfmpegCapabilities } = require('../media/ffmpegCapabilities');
 const { transcodeVideo } = require('../media/videoTranscoder');
 const { transcribeVideo, deriveAsrEndpoint } = require('../asr');
 const { extractSentenceAudio, saveSentence, getSavedSentences, readSentenceAudio } = require('../sentenceAudio');
-const { saveStudyPlan, getCurrentStudyPlan, updatePlanProgress } = require('../studyPlanStore');
+const { saveStudyPlan, updatePlanProgress } = require('../studyPlanStore');
 const { getExplanationCache, saveExplanationCache, upsertHighlight } = require('../explanationCache');
 const { saveDictationAttempt } = require('../dictationStore');
 const { resolveAiConfig, getApiKeyStatus, saveApiKey, redactSecret } = require('../services/credentialStore');
@@ -1528,7 +1529,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
     try {
-      return getCurrentStudyPlan(db);
+      return dailyLearningQueries.getCurrentStudyPlan(db);
     } catch (error) {
       console.error('获取学习计划失败:', error);
       return { error: error.message };
@@ -1769,7 +1770,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
     try {
-      return review.getHighlightsStats(db);
+      return dailyLearningQueries.getHighlightsStats(db);
     } catch (error) {
       console.error('getHighlightsStats error:', error);
       return { error: error.message };
@@ -1781,26 +1782,7 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
     try {
-      const rows = db.prepare(`
-        SELECT date(created_at, 'localtime') as date, COUNT(*) as count
-        FROM highlights
-        WHERE date(created_at, 'localtime') >= date('now', 'localtime', ?)
-        GROUP BY date(created_at, 'localtime')
-        ORDER BY date ASC
-      `).all(`-${days - 1} days`);
-
-      // 填充缺失日期为 0，保证数组长度 = days
-      const map = {};
-      rows.forEach(r => { map[r.date] = r.count; });
-      const result = [];
-      for (let i = days - 1; i >= 0; i--) {
-        const d = new Date();
-        d.setDate(d.getDate() - i);
-        // 必须用本地 YYYY-MM-DD，否则跨午夜会和 SQL 的 date(...,'localtime') 错位一天
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        result.push({ date: key, count: map[key] || 0 });
-      }
-      return result;
+      return dailyLearningQueries.getHighlightsDailyCount(db, { days });
     } catch (error) {
       console.error('getHighlightsDailyCount error:', error);
       return { error: error.message };
@@ -1826,34 +1808,23 @@ function registerIpcHandlers({ app, ipcMain, dialog, BrowserWindow, store, state
     if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return { error: '日期格式无效，应为 YYYY-MM-DD' };
     }
-    const [year, month, day] = date.split('-').map(Number);
-    const parsed = new Date(year, month - 1, day);
-    if (parsed.getFullYear() !== year || parsed.getMonth() !== month - 1 || parsed.getDate() !== day) {
+    if (!dailyLearningQueries.parseLocalDateKey(date)) {
       return { error: '日期无效' };
     }
     try {
-      return db.prepare(`
-        SELECT * FROM highlights
-        WHERE date(created_at, 'localtime') = ?
-        ORDER BY created_at DESC
-      `).all(date);
+      return dailyLearningQueries.getHighlightsByDate(db, date);
     } catch (error) {
       console.error('getHighlightsByDate error:', error);
       return { error: error.message };
     }
   });
 
-  // S6: 获取今日新增的 highlights（按 created_at 当天 localtime）
+  // S6: 获取今日新增的 highlights（按本地自然日对应的 UTC 范围）
   ipcMain.handle('getTodayHighlights', () => {
     const db = getDb();
     if (!db) return { error: '数据库未初始化' };
     try {
-      const rows = db.prepare(`
-        SELECT * FROM highlights
-        WHERE date(created_at, 'localtime') = date('now', 'localtime')
-        ORDER BY created_at DESC
-      `).all();
-      return rows;
+      return dailyLearningQueries.getTodayHighlights(db);
     } catch (error) {
       console.error('getTodayHighlights error:', error);
       return { error: error.message };

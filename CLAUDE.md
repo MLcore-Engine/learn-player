@@ -146,4 +146,4 @@ PORT=3000                                # React dev server port
 
 - `config-overrides.js` customizes CRA webpack: Node.js core module fallbacks set to `false`, relative public path in production.
 - Native modules (`better-sqlite3`, `@ffmpeg-installer/ffmpeg`) are ASAR-unpacked via electron-builder config in `package.json`.
-- `postinstall` runs `electron-builder install-app-deps` then `npm prune --production`.
+- `postinstall` runs `electron-builder install-app-deps` only; use `npm run prune:prod` explicitly when preparing a production-only install.

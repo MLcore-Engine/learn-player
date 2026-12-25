@@ -165,15 +165,20 @@ d('主进程 IPC 集成测试', () => {
     if (ctx) fs.rmSync(ctx.userDataDir, { recursive: true, force: true });
   });
 
-  it('reuses prepared statements for repeated queries', () => {
+  it('reuses cached aggregate statements and avoids repeated review view scans', () => {
     const prepareSpy = jest.spyOn(ctx!.db, 'prepare');
     try {
-      invoke('getHighlightsStats');
-      invoke('getHighlightsStats');
-      const countCalls = prepareSpy.mock.calls.filter(([sql]) =>
-        String(sql).trim() === 'SELECT COUNT(*) as count FROM review_items'
-      );
-      expect(countCalls).toHaveLength(1);
+      const first = invoke('getHighlightsStats');
+      const firstQueryCount = prepareSpy.mock.calls.length;
+      const second = invoke('getHighlightsStats');
+      const secondQueryCount = prepareSpy.mock.calls.length - firstQueryCount;
+      const sql = prepareSpy.mock.calls.map(([statement]) => String(statement)).join('\n');
+
+      expect(second).toEqual(first);
+      expect(firstQueryCount).toBeLessThanOrEqual(3);
+      expect(secondQueryCount).toBe(0);
+      expect(sql).toContain('WITH review_item_stats AS');
+      expect(sql).not.toContain("date(created_at, 'localtime')");
     } finally {
       prepareSpy.mockRestore();
     }

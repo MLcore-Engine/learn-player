@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - master
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Typecheck, tests and release gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      # The postinstall hook rebuilds Electron native dependencies and must no
+      # longer prune devDependencies. Packaging tools are required by this job.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify build dependencies remain installed
+        run: npm ls electron-builder react-scripts typescript --depth=0
+
+      # postinstall targets Electron's ABI; rebuild SQLite for the Node test runner
+      # so the database suites execute instead of silently skipping.
+      - name: Rebuild SQLite for Node tests
+        run: npm rebuild better-sqlite3
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Renderer tests
+        run: npm run test:renderer -- --runInBand
+        env:
+          CI: true
+
+      - name: Main process tests
+        run: npm run test:main -- --runInBand
+        env:
+          CI: true
+
+      - name: Verify release metadata and source
+        run: npm run verify:release
+
+      - name: Build Electron renderer and main bundle
+        run: npm run build:electron
+        env:
+          CI: false
+
+      - name: Verify build output contains live services and current renderer
+        run: npm run verify:release -- --build

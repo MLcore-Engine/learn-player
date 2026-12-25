@@ -165,8 +165,29 @@ d('database initialization', () => {
     expect(indexes).toEqual(expect.arrayContaining([
       'idx_highlights_video_created',
       'idx_highlights_status_review',
-      'idx_highlights_last_review'
+      'idx_highlights_last_review',
+      'idx_clips_created_at',
+      'idx_study_plans_status_created_id'
     ]));
+  });
+
+  it('restores daily-query indexes on an existing database without touching learning rows', () => {
+    initializeDatabase(db);
+    db.prepare("INSERT INTO highlights(id, video_path, original_text) VALUES('keep', '/movie.mp4', 'keep me')").run();
+    db.exec(`
+      DROP INDEX idx_clips_created_at;
+      DROP INDEX idx_study_plans_status_created_id;
+    `);
+    db.pragma('user_version = 7');
+
+    initializeDatabase(db);
+
+    const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(row => row.name);
+    expect(indexes).toEqual(expect.arrayContaining([
+      'idx_clips_created_at',
+      'idx_study_plans_status_created_id'
+    ]));
+    expect(db.prepare("SELECT original_text FROM highlights WHERE id = 'keep'").get().original_text).toBe('keep me');
   });
 
   it('additively migrates old story tables without dropping data', () => {

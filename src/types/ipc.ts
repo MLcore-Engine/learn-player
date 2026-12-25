@@ -4,6 +4,7 @@
  * 字段签名对应 main/ipc/index.js 的 ipcMain.handle / ipcMain.on 返回值。
  */
 import type { DictationRecord } from './dictationRecord';
+import type { LiveMode, LiveSettings, LiveSnapshot, LiveState, LiveStateResult } from './live';
 import type {
   CreateHighlightInput,
   CreateHighlightResult,
@@ -347,6 +348,15 @@ export interface ElectronAPI {
   getDailyLearningStats: (params: DailyLearningStatsOptions) => Promise<DailyLearningStat[] | { error: string }>;
   getTodayHighlights: () => Promise<Highlight[] | { error: string }>;
   getHighlightsByDate: (date: string) => Promise<Highlight[] | { error: string }>;
+
+  // 直播模式：只暴露直播状态与公开快照，不暴露窗口控制/凭证。
+  getLiveState: () => Promise<LiveStateResult>;
+  setLiveMode: (mode: LiveMode) => Promise<LiveStateResult>;
+  setLiveSettings: (settings: Partial<LiveSettings>) => Promise<LiveStateResult>;
+  setLiveOutputOpen: (open: boolean) => Promise<LiveStateResult>;
+  setLiveBrowserOutputOpen: (open: boolean) => Promise<LiveStateResult>;
+  publishLiveSnapshot: (snapshot: LiveSnapshot) => void;
+  onLiveState: (listener: (state: LiveState) => void) => () => void;
 
   // 故事 / TTS
   generateTTS: (payload: GenerateTTSPayload) => Promise<GenerateTTSResult>;

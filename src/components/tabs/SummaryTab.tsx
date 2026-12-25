@@ -8,6 +8,7 @@ import { formatDuration } from '../../utils/learningStats';
 import { LearningPage, PanelSection, PanelLoading, PanelError } from '../LearningPanel';
 import StoryTab, { type StoryTabPreselection } from './StoryTab';
 import type { DailyLearningStat, Highlight } from '../../types/highlight';
+import type { LiveStoryCard } from '../../types/live';
 
 const changeDate = (value: string, offset: number) => {
   const [year, month, day] = value.split('-').map(Number);
@@ -18,9 +19,10 @@ export interface SummaryTabProps {
   onBackToSubtitle?: () => void;
   /** False while another top-level sidebar tab is visible. */
   active?: boolean;
+  onLiveStoryChange?: (story: LiveStoryCard | null) => void;
 }
 
-const SummaryTab: React.FC<SummaryTabProps> = ({ onBackToSubtitle, active = true }) => {
+const SummaryTab: React.FC<SummaryTabProps> = ({ onBackToSubtitle, active = true, onLiveStoryChange }) => {
   const [selectedDate, setSelectedDate] = useState(() => formatLocalDate());
   const [records, setRecords] = useState<Highlight[]>([]);
   const [daily, setDaily] = useState<DailyLearningStat | null>(null);
@@ -115,6 +117,7 @@ const SummaryTab: React.FC<SummaryTabProps> = ({ onBackToSubtitle, active = true
         preselection={storyEntry}
         active={active && section === 'story'}
         onBusyChange={setStoryBusy}
+        onLiveStoryChange={onLiveStoryChange}
       />
     </Box>
     {section === 'daily' && <>

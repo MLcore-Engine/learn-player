@@ -2,6 +2,9 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
 import App from './App';
+import LiveOutput from './components/live/LiveOutput';
+import type { LiveOutputAPI } from './types/live';
+import { createLiveBrowserApi } from './services/liveBrowserApi';
 import 'bootstrap/dist/css/bootstrap.min.css';
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -12,9 +15,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const root = ReactDOM.createRoot(rootElement);
+  const nativeOutputApi = (window as Window & { lepLiveOutput?: LiveOutputAPI }).lepLiveOutput;
+  const browserOutputApi = nativeOutputApi ? undefined : createLiveBrowserApi();
+  const outputApi = nativeOutputApi || browserOutputApi;
   root.render(
     // <React.StrictMode>
-    <App />
+    outputApi ? <LiveOutput api={outputApi} product={Boolean(browserOutputApi)} /> : <App />
     // </React.StrictMode>
   );
 

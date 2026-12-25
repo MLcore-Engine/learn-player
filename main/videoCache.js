@@ -2,10 +2,10 @@ const crypto = require('crypto');
 const fs = require('fs').promises;
 const path = require('path');
 
-/** A source change must never reuse a stale transcode or collide with a namesake. */
+/** Source changes or an encoder-quality upgrade must never reuse a stale transcode. */
 function buildVideoCacheKey(inputPath, stat) {
   return crypto.createHash('sha256')
-    .update(`${inputPath}\0${stat.size}\0${stat.mtimeMs}`)
+    .update(`quality-v2\0${inputPath}\0${stat.size}\0${stat.mtimeMs}`)
     .digest('hex')
     .slice(0, 20);
 }

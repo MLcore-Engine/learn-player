@@ -1,4 +1,5 @@
 import type { ElectronAPI } from '../types/ipc';
+import { DEFAULT_LIVE_STATE } from '../types/live';
 
 const fallbackElectronAPI: ElectronAPI = {
   invoke: async () => {
@@ -74,7 +75,14 @@ const fallbackElectronAPI: ElectronAPI = {
   getStories: async () => ({ error: 'Electron API不可用' }),
   getStory: async () => ({ error: 'Electron API不可用' }),
   deleteStory: async () => ({ error: 'Electron API不可用' }),
-  downloadStoryFile: async () => ({ success: false, error: 'Electron API不可用' })
+  downloadStoryFile: async () => ({ success: false, error: 'Electron API不可用' }),
+  getLiveState: async () => ({ success: true, state: DEFAULT_LIVE_STATE }),
+  setLiveMode: async () => ({ success: false, state: DEFAULT_LIVE_STATE, error: 'Electron API不可用' }),
+  setLiveSettings: async () => ({ success: false, state: DEFAULT_LIVE_STATE, error: 'Electron API不可用' }),
+  setLiveOutputOpen: async () => ({ success: false, state: DEFAULT_LIVE_STATE, error: 'Electron API不可用' }),
+  setLiveBrowserOutputOpen: async () => ({ success: false, state: DEFAULT_LIVE_STATE, error: 'Electron API不可用' }),
+  publishLiveSnapshot: () => {},
+  onLiveState: () => () => {}
 };
 
 let mockElectronAPI: ElectronAPI | null = null;

@@ -21,6 +21,14 @@ describe('subtitleLanguage', () => {
     expect(toEnglishSubtitleText(cues[4].text)).toBe('Wait — I know it.');
   });
 
+  it('does not classify a mixed single line as Chinese-only when translation is off', () => {
+    const mixed = [{ start: 0, end: 3, text: 'Keep learning. 继续学习。' }];
+    expect(applySubtitleLanguageMode(mixed, 'english')).toEqual([
+      { start: 0, end: 3, text: 'Keep learning.' }
+    ]);
+    expect(applySubtitleLanguageMode(mixed, 'bilingual')).toEqual(mixed);
+  });
+
   it('filters English-only cues without mutating timing or position', () => {
     expect(applySubtitleLanguageMode(cues, 'english')).toEqual([
       { start: 0, end: 2, text: 'Hello world.', position: 'top' },
@@ -31,7 +39,20 @@ describe('subtitleLanguage', () => {
     expect(cues[0].text).toBe('中文\nHello world.');
   });
 
+  it('cleans markup in both modes and preserves arbitrarily long text', () => {
+    const longEnglish = `Keep learning. ${'More context. '.repeat(300)}`.trim();
+    const raw: SubtitleCue[] = [{ start: 0, end: 5, text: `{\\an8}<b>${longEnglish}</b>\\N继续学习。` }];
+    expect(applySubtitleLanguageMode(raw, 'english')[0].text).toBe(longEnglish);
+    expect(applySubtitleLanguageMode(raw, 'bilingual')[0].text).toBe(`${longEnglish}\n继续学习。`);
+    expect(applySubtitleLanguageMode(raw, 'english')[0].text).toHaveLength(longEnglish.length);
+  });
+
   it('restores every original cue in bilingual mode', () => {
     expect(applySubtitleLanguageMode(cues, 'bilingual')).toEqual(cues);
+  });
+
+  it('accepts both language mode literals', () => {
+    const modes: SubtitleLanguageMode[] = ['english', 'bilingual'];
+    expect(modes.map(mode => applySubtitleLanguageMode(cues, mode).length)).toEqual([4, 5]);
   });
 });

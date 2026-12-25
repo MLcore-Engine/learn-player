@@ -1,4 +1,4 @@
-import { findSubtitleAtTime } from './subtitleTiming';
+import { findSubtitleAtTime, findSubtitleCuesAtTime } from './subtitleTiming';
 import type { SubtitleCue } from '../hooks/useSubtitle';
 
 const cues: SubtitleCue[] = Array.from({ length: 10000 }, (_, index) => ({
@@ -37,5 +37,31 @@ describe('findSubtitleAtTime', () => {
     // 重叠区间取 start 最大的候选 cue
     expect(findSubtitleAtTime(normalized, 2.25)?.text).toBe('Second');
     expect(findSubtitleAtTime(normalized, 3.5)).toBeNull();
+  });
+
+  it('falls back to an earlier long cue when a later overlapping cue has ended', () => {
+    const overlapping: SubtitleCue[] = [
+      { start: 0, end: 10, text: 'Continuous translation' },
+      { start: 5, end: 6, text: 'Short English cue' }
+    ];
+    expect(findSubtitleAtTime(overlapping, 5.5)?.text).toBe('Short English cue');
+    expect(findSubtitleAtTime(overlapping, 6)?.text).toBe('Continuous translation');
+    expect(findSubtitleAtTime(overlapping, 10)).toBeNull();
+  });
+
+  it('returns all active cues in original cue order for bilingual merging', () => {
+    const overlapping: SubtitleCue[] = [
+      { start: 0, end: 10, text: '持续的中文字幕' },
+      { start: 2, end: 4, text: 'I agree.' },
+      { start: 3, end: 5, text: '我同意。' },
+      { start: 5, end: 7, text: 'Next sentence.' }
+    ];
+    expect(findSubtitleCuesAtTime(overlapping, 3.5).map(cue => cue.text)).toEqual([
+      '持续的中文字幕', 'I agree.', '我同意。'
+    ]);
+    expect(findSubtitleCuesAtTime(overlapping, 4).map(cue => cue.text)).toEqual([
+      '持续的中文字幕', '我同意。'
+    ]);
+    expect(findSubtitleCuesAtTime(overlapping, NaN)).toEqual([]);
   });
 });

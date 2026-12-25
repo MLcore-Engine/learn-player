@@ -4,7 +4,10 @@ const VIDEO_ACTION_IDS = [
   'point-a', 'point-b', 'auto-pause', 'exit-listening'
 ];
 
-function buildMenuTemplate({ platform, appName, onCommand, onSettings, onAbout, onUpdate, onHelp, onFeedback }) {
+function buildMenuTemplate({
+  platform, appName, onCommand, onSettings, onAbout, onUpdate, onHelp, onFeedback,
+  onToggleLiveMode, onToggleLiveOutput, onToggleLivePrivacy, onToggleBrowserOutput, onCopyBrowserOutput
+}) {
   const isMac = platform === 'darwin';
   const separator = { type: 'separator' };
   const action = (id, label, command, accelerator, enabled = true) => ({
@@ -71,14 +74,39 @@ function buildMenuTemplate({ platform, appName, onCommand, onSettings, onAbout, 
         { role: 'zoomOut', label: '缩小界面' },
         { role: 'resetZoom', label: '恢复默认大小' },
         separator,
-        { role: 'togglefullscreen', label: '切换全屏' }
+        {
+          id: 'toggle-live-mode', label: '竖屏直播模式',
+          type: 'checkbox', checked: false, accelerator: 'CmdOrCtrl+Shift+L',
+          click: () => onToggleLiveMode?.()
+        },
+        {
+          id: 'toggle-live-output', label: '独立直播输出窗口',
+          type: 'checkbox', checked: false, accelerator: 'CmdOrCtrl+Shift+O',
+          click: () => onToggleLiveOutput?.()
+        },
+        {
+          id: 'toggle-browser-output', label: 'OBS 浏览器直播源', type: 'checkbox',
+          click: () => onToggleBrowserOutput?.()
+        },
+        {
+          id: 'copy-browser-output', label: '复制 OBS 浏览器源地址', enabled: false,
+          click: () => onCopyBrowserOutput?.()
+        },
+        {
+          id: 'toggle-live-privacy', label: '直播隐私模式',
+          type: 'checkbox', checked: false, accelerator: 'CmdOrCtrl+Shift+P',
+          click: () => onToggleLivePrivacy?.()
+        },
+        separator,
+        { id: 'toggle-fullscreen', role: 'togglefullscreen', label: '切换全屏' }
       ]
     },
     {
       label: '窗口',
       submenu: [
         { role: 'minimize', label: '最小化' },
-        isMac ? { role: 'zoom', label: '缩放窗口' } : {
+        isMac ? { id: 'zoom-window', role: 'zoom', label: '缩放窗口' } : {
+          id: 'zoom-window',
           label: '最大化 / 还原',
           click: (_item, window) => {
             if (window?.isMaximized()) window.unmaximize();
@@ -100,13 +128,28 @@ function buildMenuTemplate({ platform, appName, onCommand, onSettings, onAbout, 
   ];
 }
 
-function syncMenuState(menu, { hasVideo = false, isLoaded = false, settingsOpen = false, capturing = false } = {}) {
+function syncMenuState(menu, {
+  hasVideo = false, isLoaded = false, settingsOpen = false, capturing = false,
+  liveMode = 'desktop', outputOpen = false, livePrivacy = false, browserOutputOpen = false
+} = {}) {
   if (!menu) return;
+  const setChecked = (id, checked) => {
+    const item = menu.getMenuItemById(id);
+    if (item) item.checked = checked;
+  };
+  setChecked('toggle-live-mode', liveMode === 'portrait');
+  setChecked('toggle-live-output', outputOpen === true);
+  setChecked('toggle-browser-output', browserOutputOpen === true);
+  setChecked('toggle-live-privacy', livePrivacy === true);
   const setEnabled = (id, enabled) => {
     const item = menu.getMenuItemById(id);
     if (item) item.enabled = enabled;
   };
   setEnabled('open-video', !settingsOpen);
+  setEnabled('copy-browser-output', browserOutputOpen === true);
+  setEnabled('toggle-live-mode', !settingsOpen);
+  setEnabled('toggle-fullscreen', liveMode === 'desktop');
+  setEnabled('zoom-window', liveMode === 'desktop');
   setEnabled('load-subtitle', !settingsOpen);
   setEnabled('close-video', hasVideo && !settingsOpen);
   for (const id of VIDEO_ACTION_IDS) {

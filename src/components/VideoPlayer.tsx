@@ -20,6 +20,8 @@ export interface VideoPlayerProps {
   subtitles?: SubtitleCue[];
   isConverting?: boolean;
   onConversionStateChange?: (converting: boolean) => void;
+  /** Keep the same track/player but suppress its DOM cue rendering in portrait. */
+  hideSubtitles?: boolean;
 }
 
 /** 清空 TextTrack 已添加的 cues（先快照再删除，避免边遍历活列表边删除） */
@@ -52,7 +54,8 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
     videoRef,
     subtitles,
     isConverting: externalIsConverting,
-    onConversionStateChange
+    onConversionStateChange,
+    hideSubtitles = false
   }) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const onTimeUpdateRef = useRef<((seconds: number) => void) | undefined>(onTimeUpdate);
@@ -62,6 +65,7 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
     const onSubtitleSelectRef = useRef<((text: string, startTime: number) => void) | undefined>(onSubtitleSelect);
     const subtitleTrackRef = useRef<TextTrack | null>(null);
     const subtitleCueHandlerRef = useRef<(() => void) | null>(null);
+    const previousTrackModeRef = useRef<TextTrackMode | null>(null);
     const subtitlesRef = useRef<SubtitleCue[] | undefined>(subtitles);
     const conversionRequestRef = useRef(0);
     const currentPathRef = useRef(videoPath);
@@ -252,6 +256,22 @@ const VideoPlayer = React.memo<VideoPlayerProps>(
       }
       return cleanup;
     }, [subtitles, playerRef, playerInitializedRef, playerReadyVersion]);
+
+    useEffect(() => {
+      const track = subtitleTrackRef.current;
+      if (!track) return;
+      try {
+        if (hideSubtitles) {
+          if (previousTrackModeRef.current === null) previousTrackModeRef.current = track.mode;
+          track.mode = 'hidden';
+        } else if (previousTrackModeRef.current !== null) {
+          track.mode = previousTrackModeRef.current;
+          previousTrackModeRef.current = null;
+        }
+      } catch (error) {
+        console.warn('切换直播字幕显示状态失败:', error);
+      }
+    }, [hideSubtitles, subtitles, playerReadyVersion]);
 
     return (
       <div

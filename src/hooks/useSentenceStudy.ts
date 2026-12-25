@@ -1,10 +1,11 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useVideo } from '../contexts/AppContext';
 import { useListening } from '../contexts/ListeningContext';
 import { useSubtitles } from '../contexts/SubtitleContext';
 import { ipcClient } from '../services/ipcClient';
 import type { SavedSentence, SentenceClip } from '../types/sentence';
 import { findSentenceAtTime } from '../utils/sentenceTiming';
+import { toEnglishSubtitleText } from '../utils/subtitleLanguage';
 import type { SubtitleCue } from './useSubtitle';
 
 type Busy = 'recognizing' | 'extracting' | 'opening' | 'saving' | null;
@@ -28,11 +29,13 @@ export interface SentenceStudy {
 const errorMessage = (error: unknown, fallback: string): string =>
   (error as { message?: string } | null)?.message || fallback;
 
-/** 只取严格位于句尾之后的下一 cue；重叠字幕不作为截断依据。 */
-const findNextCueStart = (cues: SubtitleCue[], sentenceEnd: number): number | undefined => {
+/** 只取严格位于句尾之后的下一条英文 cue；重叠字幕与中文轨不作为截断依据。 */
+const findNextCueStart = (cues: readonly SubtitleCue[], sentenceEnd: number): number | undefined => {
   let next: number | undefined;
   for (const cue of cues) {
-    if (Number.isFinite(cue.start) && cue.start >= sentenceEnd && (next === undefined || cue.start < next)) next = cue.start;
+    if (!Number.isFinite(cue.start) || cue.start < sentenceEnd) continue;
+    if (!toEnglishSubtitleText(cue.text)) continue;
+    if (next === undefined || cue.start < next) next = cue.start;
   }
   return next;
 };
@@ -49,11 +52,28 @@ export function useSentenceStudy(): SentenceStudy {
   const [savedLoading, setSavedLoading] = useState(false);
   const [savedError, setSavedError] = useState('');
   const savedRequest = useRef(0);
+  const sessionRef = useRef(0);
+  const clipRequestRef = useRef(0);
+  const videoPathRef = useRef(videoPath);
+  const isLoadedRef = useRef(isLoaded);
+  videoPathRef.current = videoPath;
+  isLoadedRef.current = isLoaded;
 
   const updateBusy = useCallback((value: Busy) => {
     busyRef.current = value;
     setBusy(value);
   }, []);
+
+  // A video switch (or a reload of the same path) starts a new study session.
+  // In-flight work from the previous session must not repopulate the panel.
+  useEffect(() => {
+    sessionRef.current += 1;
+    clipRequestRef.current += 1;
+    busyRef.current = null;
+    setBusy(null);
+    setClip(null);
+    setError('');
+  }, [isLoaded, videoPath]);
 
   const loadSaved = useCallback(async () => {
     const request = ++savedRequest.current;
@@ -62,7 +82,9 @@ export function useSentenceStudy(): SentenceStudy {
     try {
       const result = await ipcClient.getSavedSentences();
       if (!result.success) throw new Error(result.error);
-      if (request === savedRequest.current) setSaved(result.sentences);
+      if (request === savedRequest.current) {
+        setSaved(result.sentences.map(sentence => ({ ...sentence, text: toEnglishSubtitleText(sentence.text) })));
+      }
     } catch (e) {
       if (request === savedRequest.current) setSavedError(errorMessage(e, '收藏加载失败'));
     } finally {
@@ -77,6 +99,16 @@ export function useSentenceStudy(): SentenceStudy {
       setError('请先打开视频');
       return;
     }
+
+    const requestVideoPath = videoPath;
+    const requestSession = sessionRef.current;
+    const request = ++clipRequestRef.current;
+    const isCurrent = (): boolean => request === clipRequestRef.current
+      && requestSession === sessionRef.current
+      && videoPathRef.current === requestVideoPath
+      && isLoadedRef.current;
+    let failureFallback = '提取单句失败';
+
     setError('');
     updateBusy('extracting');
     try {
@@ -87,91 +119,147 @@ export function useSentenceStudy(): SentenceStudy {
 
       let cue = findSentenceAtTime(subtitles, time);
       let cueSource = subtitles;
-      // 字幕存在但当前位置落在空隙时，同样需要 ASR 回退。
-      if (!cue || !/[A-Za-z]/.test(cue.text)) {
+      // 字幕存在但当前位置没有英文句子时，同样需要 ASR 回退。
+      if (!cue) {
         updateBusy('recognizing');
+        failureFallback = '语音识别失败';
         const startTime = Math.max(0, time - 10);
         const result = await ipcClient.transcribeVideo({
-          videoPath, startTime, duration: time - startTime + 10, publishSubtitles: false
+          videoPath: requestVideoPath,
+          startTime,
+          duration: time - startTime + 10,
+          publishSubtitles: false
         });
+        if (!isCurrent()) return;
         if (!result.success) throw new Error(result.error || '语音识别失败');
         cueSource = result.cues ?? [];
         cue = findSentenceAtTime(cueSource, time);
       }
+      if (!isCurrent()) return;
       if (!cue) throw new Error('当前附近没有识别到句子，请将视频定位到一句话附近重试');
 
+      const text = toEnglishSubtitleText(cue.text);
+      if (!text) throw new Error('当前附近没有识别到英文句子，请将视频定位到英文句子后重试');
+
       updateBusy('extracting');
-      const range = { videoPath, start: cue.start, end: duration > 0 ? Math.min(cue.end, duration) : cue.end };
+      failureFallback = '提取单句原声失败';
+      const range = {
+        videoPath: requestVideoPath,
+        start: cue.start,
+        end: duration > 0 ? Math.min(cue.end, duration) : cue.end
+      };
       const nextCueStart = findNextCueStart(cueSource, cue.end);
       const result = await ipcClient.extractSentenceAudio({
         ...range,
         completeSentence: true,
         ...(nextCueStart !== undefined ? { nextCueStart } : {})
       });
-      if (!result.success) throw new Error(result.error);
-      setClip({ ...range, start: result.start, end: result.end, text: cue.text, audioBase64: result.audioBase64 });
+      if (!isCurrent()) return;
+      if (!result.success) throw new Error(result.error || '提取单句原声失败');
+      setClip({ ...range, start: result.start, end: result.end, text, audioBase64: result.audioBase64 });
     } catch (e) {
-      setError(errorMessage(e, '提取单句失败'));
+      if (isCurrent()) setError(errorMessage(e, failureFallback));
     } finally {
-      updateBusy(null);
+      if (isCurrent()) updateBusy(null);
     }
   }, [duration, exitAll, isLoaded, playerRef, subtitles, updateBusy, videoPath]);
 
   const adjustClip = useCallback(async (startDelta: number, endDelta: number) => {
-    if (!clip || busyRef.current) return;
-    const start = Math.max(0, Math.round((clip.start + startDelta) * 1000) / 1000);
-    const end = Math.round((clip.end + endDelta) * 1000) / 1000;
+    const currentClip = clip;
+    if (!currentClip || busyRef.current) return;
+    const start = Math.max(0, Math.round((currentClip.start + startDelta) * 1000) / 1000);
+    const end = Math.round((currentClip.end + endDelta) * 1000) / 1000;
     if (end - start < 0.2 || end - start > 60) return;
+
+    const requestSession = sessionRef.current;
+    const requestVideoPath = videoPathRef.current;
+    const request = ++clipRequestRef.current;
+    const isCurrent = (): boolean => request === clipRequestRef.current
+      && requestSession === sessionRef.current
+      && videoPathRef.current === requestVideoPath;
+
     setError('');
     updateBusy('extracting');
     try {
-      const result = await ipcClient.extractSentenceAudio({ videoPath: clip.videoPath, start, end });
-      if (!result.success) throw new Error(result.error);
-      setClip({ ...clip, start: result.start, end: result.end, audioBase64: result.audioBase64 });
+      const result = await ipcClient.extractSentenceAudio({ videoPath: currentClip.videoPath, start, end });
+      if (!isCurrent()) return;
+      if (!result.success) throw new Error(result.error || '微调单句音频失败');
+      setClip({ ...currentClip, start: result.start, end: result.end, audioBase64: result.audioBase64 });
     } catch (e) {
-      setError(errorMessage(e, '微调单句音频失败'));
+      if (isCurrent()) setError(errorMessage(e, '微调单句音频失败'));
     } finally {
-      updateBusy(null);
+      if (isCurrent()) updateBusy(null);
     }
   }, [clip, updateBusy]);
 
   const openSaved = useCallback(async (sentence: SavedSentence) => {
     if (busyRef.current) return;
+    const requestSession = sessionRef.current;
+    const requestVideoPath = videoPathRef.current;
+    const request = ++clipRequestRef.current;
+    const isCurrent = (): boolean => request === clipRequestRef.current
+      && requestSession === sessionRef.current
+      && videoPathRef.current === requestVideoPath;
+
     setError('');
     updateBusy('opening');
     try {
       const result = await ipcClient.readSentenceAudio(sentence.id);
-      if (!result.success) throw new Error(result.error);
+      if (!isCurrent()) return;
+      if (!result.success) throw new Error(result.error || '读取收藏音频失败');
       const { id, videoPath, start, end, text } = sentence;
-      setClip({ id, videoPath, start, end, text, audioBase64: result.audioBase64 });
+      setClip({
+        id,
+        videoPath,
+        start,
+        end,
+        text: toEnglishSubtitleText(text),
+        audioBase64: result.audioBase64
+      });
     } catch (e) {
-      setError(errorMessage(e, '读取收藏音频失败'));
+      if (isCurrent()) setError(errorMessage(e, '读取收藏音频失败'));
     } finally {
-      updateBusy(null);
+      if (isCurrent()) updateBusy(null);
     }
   }, [updateBusy]);
 
   const save = useCallback(async () => {
-    if (!clip || busyRef.current || !clip.text.trim()) return;
+    const currentClip = clip;
+    if (!currentClip || busyRef.current || !currentClip.text.trim()) return;
+    const text = toEnglishSubtitleText(currentClip.text);
+    if (!text) {
+      setError('请填写英文句子');
+      return;
+    }
+
+    const requestSession = sessionRef.current;
+    const requestVideoPath = videoPathRef.current;
+    const request = ++clipRequestRef.current;
+    const isCurrent = (): boolean => request === clipRequestRef.current
+      && requestSession === sessionRef.current
+      && videoPathRef.current === requestVideoPath;
+
     setError('');
     updateBusy('saving');
     try {
-      const result = await ipcClient.saveSentence({ ...clip, text: clip.text.trim() });
-      if (!result.success) throw new Error(result.error);
-      const sentence = result.sentence;
-      setClip({ ...clip, id: sentence.id, text: sentence.text });
+      const result = await ipcClient.saveSentence({ ...currentClip, text });
+      if (!isCurrent()) return;
+      if (!result.success) throw new Error(result.error || '保存单句失败');
+      const sentence = { ...result.sentence, text: toEnglishSubtitleText(result.sentence.text) || text };
+      setClip({ ...currentClip, id: sentence.id, text: sentence.text });
       setSaved(previous => [sentence, ...previous.filter(item => item.id !== sentence.id)]);
       await loadSaved();
     } catch (e) {
-      setError(errorMessage(e, '保存单句失败'));
+      if (isCurrent()) setError(errorMessage(e, '保存单句失败'));
     } finally {
-      updateBusy(null);
+      if (isCurrent()) updateBusy(null);
     }
   }, [clip, loadSaved, updateBusy]);
 
   const editText = useCallback((text: string) => {
-    if (!busyRef.current && text.trim()) {
-      setClip(previous => previous && !previous.id ? { ...previous, text: text.trim() } : previous);
+    const normalized = toEnglishSubtitleText(text);
+    if (!busyRef.current && normalized) {
+      setClip(previous => previous && !previous.id ? { ...previous, text: normalized } : previous);
     }
   }, []);
 

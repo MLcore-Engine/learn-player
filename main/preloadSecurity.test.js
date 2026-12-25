@@ -34,6 +34,30 @@ it('exposes explicit context-cache methods on the whitelisted bridge', async () 
   expect(mockIpcRenderer.invoke).toHaveBeenCalledWith('saveExplanationCache', { ...payload, explanation: '银行' });
 });
 
+it('exposes only the seven live host methods and coalesced snapshot allowance', async () => {
+  const snapshot = { english: 'hello', sourcePath: '/private/secret.mp4' };
+  const listener = jest.fn();
+  const cleanup = api.onLiveState(listener);
+  const receive = mockIpcRenderer.on.mock.calls.find(([channel]) => channel === 'liveStateChanged')[1];
+  const state = { mode: 'portrait', settings: {}, outputOpen: true };
+  receive({}, state);
+  expect(listener).toHaveBeenCalledWith(state);
+  cleanup();
+  expect(mockIpcRenderer.removeListener).toHaveBeenCalledWith('liveStateChanged', expect.any(Function));
+  expect(await api.getLiveState()).toEqual({ success: true });
+  await api.setLiveMode('portrait');
+  await api.setLiveSettings({ privacy: true });
+  await api.setLiveOutputOpen(true);
+  await api.setLiveBrowserOutputOpen(true);
+  api.publishLiveSnapshot(snapshot);
+  expect(mockIpcRenderer.invoke.mock.calls.map(([channel]) => channel)).toEqual([
+    'getLiveState', 'setLiveMode', 'setLiveSettings', 'setLiveOutputOpen', 'setLiveBrowserOutputOpen'
+  ]);
+  expect(mockIpcRenderer.send).toHaveBeenCalledWith('publishLiveSnapshot', snapshot);
+  expect(() => api.invoke('liveOutput:ready')).rejects.toThrow('Unauthorized');
+  expect(() => api.send('liveOutput:snapshot')).not.toThrow();
+});
+
 it('never logs IPC arguments or error details that may contain credentials', async () => {
   await api.invoke('generateTTS', { text: 'hello', apiKey: 'renderer-secret' });
   mockIpcRenderer.invoke.mockRejectedValueOnce(new Error('request failed with renderer-secret'));

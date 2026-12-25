@@ -159,7 +159,7 @@ describe('video transcoder', () => {
     });
     expect(ffmpeg).toHaveBeenCalledTimes(2);
     expect(hardware.calls.flat()).toEqual(expect.arrayContaining(['-c:v', 'h264_videotoolbox']));
-    expect(software.calls.flat()).toEqual(expect.arrayContaining(['-c:v', 'libx264', '-crf', '28']));
+    expect(software.calls.flat()).toEqual(expect.arrayContaining(['-c:v', 'libx264', '-crf', '20']));
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: 'fallback', percent: 0, encoder: 'h264_videotoolbox' }));
     expect(result.encoder).toBe('h264_videotoolbox');
   });

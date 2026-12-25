@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { createRef } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { SentenceStudy } from '../hooks/useSentenceStudy';
 
@@ -40,7 +40,7 @@ jest.mock('./SidePanelContent', () => ({
   }
 }));
 
-import SidePanel from './SidePanel';
+import SidePanel, { type SidePanelHandle } from './SidePanel';
 
 const setup = (subtitleSelection: { text: string; startTime: number; x: number; y: number } | null = null) => {
   const pause = jest.fn();
@@ -106,6 +106,32 @@ it('passes transcript phrase text and cue start time through the existing explai
   fireEvent.click(screen.getByRole('button', { name: 'explain-phrase' }));
   expect(handleExplain).toHaveBeenCalledWith('zh', 'phrase', 42);
   expect(pause).toHaveBeenCalledTimes(1);
+});
+
+it('bridges portrait word/sentence lookups with the raw current cue time while hidden', () => {
+  const ref = createRef<SidePanelHandle>();
+  const pause = jest.fn();
+  const handleExplain = jest.fn(async () => undefined);
+  mockUseVideo.mockReturnValue({
+    videoPath: '/v/movie.mp4',
+    playerRef: { current: { pause } },
+    videoRef: { current: null }
+  });
+  mockUseExplainFlow.mockReturnValue({
+    explainLoading: false, handleCloseModal: jest.fn(), handleExplain,
+    handleOCRRecognize: jest.fn(), cancelExplain: jest.fn(), isVideoLoaded: true,
+    ocrLoading: false, ocrModalOpen: false, ocrResult: ''
+  });
+  render(
+    <SidePanel ref={ref} hidden hasExternalSubtitles panelTab={0} onTabChange={jest.fn()}
+      sentenceStudy={{} as SentenceStudy} onCaptureSentence={jest.fn()}
+      getLiveCue={() => ({ start: 12.5, end: 15, text: 'Hello world\n你好世界' })} />
+  );
+  expect(document.querySelector('[data-side-panel]')).toHaveStyle({ display: 'none' });
+  ref.current?.lookupWord('world');
+  expect(handleExplain).toHaveBeenCalledWith('zh', 'world', 12.5);
+  ref.current?.explainSentence();
+  expect(handleExplain).toHaveBeenLastCalledWith('zh', 'Hello world', 12.5);
 });
 
 it('routes selected on-video text through SidePanel without a global event bus', () => {

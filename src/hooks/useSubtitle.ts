@@ -29,6 +29,8 @@ const EMPTY_SUBTITLES: SubtitleCue[] = [];
 
 export interface UseSubtitleResult {
   subtitles: SubtitleCue[];
+  /** Untouched parsed cues, independent of the desktop English-only preference. */
+  rawSubtitles: SubtitleCue[];
   loading: boolean;
   error: string | null;
   selectAndLoadSubtitle: () => Promise<boolean>;
@@ -154,6 +156,7 @@ export const useSubtitle = (): UseSubtitleResult => {
 
   return {
     subtitles,
+    rawSubtitles: loadedCues,
     loading,
     error,
     selectAndLoadSubtitle,

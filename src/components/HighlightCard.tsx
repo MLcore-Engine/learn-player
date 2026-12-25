@@ -5,11 +5,13 @@ import { useVideo, useTimeStats } from '../contexts/AppContext';
 import { useListening } from '../contexts/ListeningContext';
 import { ipcClient } from '../services/ipcClient';
 import type { Highlight, ReviewQuality } from '../types/highlight';
+import type { LiveReviewCard } from '../types/live';
 
 export interface HighlightCardProps {
   highlight: Highlight;
   onReviewed?: (quality: ReviewQuality) => void;
   disabled?: boolean;
+  onLiveCardChange?: (card: LiveReviewCard | null) => void;
 }
 
 const getSourceRange = (highlight: Highlight) => {
@@ -31,7 +33,7 @@ const errorMessage = (error: unknown, fallback: string): string =>
   (error as { message?: string } | null)?.message || fallback;
 
 /** Saved audio cards hide the answer until the learner reveals it. */
-const HighlightCard: React.FC<HighlightCardProps> = ({ highlight, onReviewed, disabled = false }) => {
+const HighlightCard: React.FC<HighlightCardProps> = ({ highlight, onReviewed, disabled = false, onLiveCardChange }) => {
   const { playerRef, isPlaying, isLoaded } = useVideo();
   const { registerMedia } = useTimeStats();
   const { exitAll } = useListening();
@@ -49,6 +51,20 @@ const HighlightCard: React.FC<HighlightCardProps> = ({ highlight, onReviewed, di
   const hasStoredAudio = Boolean(highlight.has_sentence_audio);
   const range = useMemo(() => getSourceRange(highlight), [highlight]);
   const isAudioCard = hasStoredAudio || Boolean(range?.completeSentence && isSentenceText(highlight.original_text));
+  useEffect(() => {
+    onLiveCardChange?.({
+      question: isAudioCard && !flipped ? '听原声，辨认句子' : highlight.original_text,
+      answer: flipped ? highlight.explanation || '' : '',
+      revealed: flipped,
+      ratingLabels: isAudioCard
+        ? ['完全没听懂', '听懂一部分', '重复后听懂', '一遍听懂']
+        : ['重来', '困难', '良好', '简单'],
+      nextReview: highlight.next_review,
+      interval: highlight.interval,
+      repetitions: highlight.repetitions
+    });
+    return () => onLiveCardChange?.(null);
+  }, [onLiveCardChange, isAudioCard, flipped, highlight.original_text, highlight.explanation, highlight.next_review, highlight.interval, highlight.repetitions]);
 
   const pauseAudio = useCallback(() => audioRef.current?.pause(), []);
   const bindAudio = useCallback((node: HTMLAudioElement | null) => {

@@ -67,6 +67,12 @@ const allowedInvokeChannels = [
   'getStory',
   'deleteStory',
   'downloadStoryFile',
+  // 直播模式（主进程负责持久化与窗口管理）
+  'getLiveState',
+  'setLiveMode',
+  'setLiveSettings',
+  'setLiveOutputOpen',
+  'setLiveBrowserOutputOpen'
 ];
 
 const allowedSendChannels = [
@@ -74,7 +80,8 @@ const allowedSendChannels = [
   'loadSubtitle',
   'menuStateChanged',
   'deleteLearningRecord',
-  'getLearningStats'
+  'getLearningStats',
+  'publishLiveSnapshot'
 ];
 
 const allowedReceiveChannels = [
@@ -95,7 +102,8 @@ const allowedReceiveChannels = [
   'ai-stream',
   'asr-progress',
   'conversion-progress',
-  'conversion-complete'
+  'conversion-complete',
+  'liveStateChanged'
 ];
 
 // 高频 IPC 通道（如 ai-stream 每 token 一条）不在生产/测试环境逐条打印日志，
@@ -110,7 +118,9 @@ const HIGH_FREQUENCY_CHANNELS = new Set([
   'conversion-complete',
   'menuStateChanged',
   'getWatchTime',
-  'updateWatchTime'
+  'updateWatchTime',
+  'publishLiveSnapshot',
+  'liveStateChanged'
 ]);
 const ERROR_CHANNELS = new Set(['error', 'databaseInitError']);
 const SENSITIVE_CHANNELS = new Set(['saveApiKey']);
@@ -356,7 +366,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getStories: (params) => ipcRenderer.invoke('getStories', params),
   getStory: (params) => ipcRenderer.invoke('getStory', params),
   deleteStory: (params) => ipcRenderer.invoke('deleteStory', params),
-  downloadStoryFile: (params) => ipcRenderer.invoke('downloadStoryFile', params)
+  downloadStoryFile: (params) => ipcRenderer.invoke('downloadStoryFile', params),
+
+  // ============== 直播模式 ==============
+  getLiveState: () => ipcRenderer.invoke('getLiveState'),
+  setLiveMode: (mode) => ipcRenderer.invoke('setLiveMode', mode),
+  setLiveSettings: (settings) => ipcRenderer.invoke('setLiveSettings', settings),
+  setLiveOutputOpen: (open) => ipcRenderer.invoke('setLiveOutputOpen', open),
+  setLiveBrowserOutputOpen: (open) => ipcRenderer.invoke('setLiveBrowserOutputOpen', open),
+  // 高频快照交给主进程合并/节流，不经过通用 invoke/send 频率限制。
+  publishLiveSnapshot: (snapshot) => ipcRenderer.send('publishLiveSnapshot', snapshot),
+  onLiveState: (listener) => {
+    const wrapped = (_event, state) => listener(state);
+    ipcRenderer.on('liveStateChanged', wrapped);
+    return () => ipcRenderer.removeListener('liveStateChanged', wrapped);
+  }
 });
 
 console.log('--- Preload script: END ---'); 

@@ -3,13 +3,16 @@ const { buildMenuTemplate, syncMenuState, VIDEO_ACTION_IDS } = require('./appMen
 function buildTemplate(platform = 'darwin') {
   const onCommand = jest.fn();
   const onSettings = jest.fn();
+  const onToggleLiveMode = jest.fn();
+  const onToggleLiveOutput = jest.fn();
+  const onToggleLivePrivacy = jest.fn();
   const template = buildMenuTemplate({
-    platform, appName: 'LEP', onCommand, onSettings,
+    platform, appName: 'LEP', onCommand, onSettings, onToggleLiveMode, onToggleLiveOutput, onToggleLivePrivacy,
     onAbout: jest.fn(), onUpdate: jest.fn(), onHelp: jest.fn(), onFeedback: jest.fn()
   });
   const items = template.flatMap(menu => menu.submenu);
   const menu = { getMenuItemById: id => items.find(item => item.id === id) };
-  return { template, items, menu, onCommand, onSettings };
+  return { template, items, menu, onCommand, onSettings, onToggleLiveMode, onToggleLiveOutput, onToggleLivePrivacy };
 }
 
 it('uses localized menus and removes reload and developer tools', () => {
@@ -32,6 +35,35 @@ it('keeps Windows settings, About, and maximize available without the Mac applic
   const window = { isMaximized: () => false, maximize: jest.fn(), unmaximize: jest.fn() };
   maximize.click(null, window);
   expect(window.maximize).toHaveBeenCalled();
+});
+
+it('adds checked live-mode and output toggles without changing existing shortcuts', () => {
+  const { template, menu, onToggleLiveMode, onToggleLiveOutput, onToggleLivePrivacy } = buildTemplate('win32');
+  const view = template.find(item => item.label === '视图').submenu;
+  expect(view).toContain(menu.getMenuItemById('toggle-live-mode'));
+  expect(view).toContain(menu.getMenuItemById('toggle-live-output'));
+  expect(view).toContain(menu.getMenuItemById('toggle-live-privacy'));
+  expect(menu.getMenuItemById('toggle-live-mode')).toMatchObject({
+    label: '竖屏直播模式', type: 'checkbox', checked: false, accelerator: 'CmdOrCtrl+Shift+L'
+  });
+  expect(menu.getMenuItemById('toggle-live-output')).toMatchObject({
+    label: '独立直播输出窗口', checked: false, accelerator: 'CmdOrCtrl+Shift+O'
+  });
+  syncMenuState(menu, { liveMode: 'portrait', outputOpen: true, livePrivacy: true, hasVideo: true, isLoaded: true });
+  expect(menu.getMenuItemById('toggle-live-mode').checked).toBe(true);
+  expect(menu.getMenuItemById('toggle-live-output').checked).toBe(true);
+  expect(menu.getMenuItemById('toggle-live-privacy').checked).toBe(true);
+  expect(menu.getMenuItemById('toggle-playback').enabled).toBe(true);
+  menu.getMenuItemById('toggle-live-mode').click();
+  menu.getMenuItemById('toggle-live-output').click();
+  menu.getMenuItemById('toggle-live-privacy').click();
+  expect(onToggleLiveMode).toHaveBeenCalledTimes(1);
+  expect(onToggleLiveOutput).toHaveBeenCalledTimes(1);
+  expect(onToggleLivePrivacy).toHaveBeenCalledTimes(1);
+  syncMenuState(menu, {});
+  expect(menu.getMenuItemById('toggle-live-mode').checked).toBe(false);
+  expect(menu.getMenuItemById('toggle-live-output').checked).toBe(false);
+  expect(menu.getMenuItemById('open-video').accelerator).toBe('CmdOrCtrl+O');
 });
 
 it('routes menu commands and synchronizes availability with selected and loaded video state', () => {

@@ -1,4 +1,8 @@
 const { localDateKey } = require('./learningTime');
+const {
+  getLocalDateRangeBounds,
+  countTimestampsByLocalDate
+} = require('./dailyLearningQueries');
 
 const DEFAULT_DAYS = 7;
 const MAX_DAYS = 90;
@@ -21,8 +25,9 @@ function parseEndDate(value) {
 
 /**
  * Aggregate the canonical learning stores by local calendar day.
- * Timestamp columns are UTC ISO strings, so SQLite's localtime modifier keeps
- * them aligned with daily_usage.date, which is already stored as a local key.
+ * Timestamp columns store UTC (both JS ISO strings and legacy SQLite datetime
+ * strings). Convert the requested local days to UTC bounds so SQLite can use
+ * the raw timestamp indexes, then bucket matching rows by local calendar day.
  */
 function getDailyLearningStats(db, options = {}) {
   const { days = DEFAULT_DAYS, endDate } = options || {};
@@ -44,26 +49,18 @@ function getDailyLearningStats(db, options = {}) {
     cursor.setDate(cursor.getDate() + 1);
   }
 
-  const highlightRows = db.prepare(`
-    SELECT date(created_at, 'localtime') AS date, COUNT(*) AS count
-    FROM highlights
-    WHERE date(created_at, 'localtime') BETWEEN ? AND ?
-    GROUP BY date(created_at, 'localtime')
-  `).all(startDate, endKey);
-  for (const row of highlightRows) {
-    const stat = byDate.get(row.date);
-    if (stat) stat.count = row.count;
+  const bounds = getLocalDateRangeBounds(start, end);
+
+  const highlightCounts = countTimestampsByLocalDate(db, 'highlights', bounds);
+  for (const [date, count] of highlightCounts) {
+    const stat = byDate.get(date);
+    if (stat) stat.count = count;
   }
 
-  const reviewRows = db.prepare(`
-    SELECT date(reviewed_at, 'localtime') AS date, COUNT(*) AS reviewed
-    FROM review_logs
-    WHERE date(reviewed_at, 'localtime') BETWEEN ? AND ?
-    GROUP BY date(reviewed_at, 'localtime')
-  `).all(startDate, endKey);
-  for (const row of reviewRows) {
-    const stat = byDate.get(row.date);
-    if (stat) stat.reviewed = row.reviewed;
+  const reviewCounts = countTimestampsByLocalDate(db, 'review_logs', bounds);
+  for (const [date, reviewed] of reviewCounts) {
+    const stat = byDate.get(date);
+    if (stat) stat.reviewed = reviewed;
   }
 
   const usageRows = db.prepare(`
@@ -76,15 +73,10 @@ function getDailyLearningStats(db, options = {}) {
     if (stat) stat.seconds = row.session_time ?? 0;
   }
 
-  const clipRows = db.prepare(`
-    SELECT date(created_at, 'localtime') AS date, COUNT(*) AS clips
-    FROM clips
-    WHERE date(created_at, 'localtime') BETWEEN ? AND ?
-    GROUP BY date(created_at, 'localtime')
-  `).all(startDate, endKey);
-  for (const row of clipRows) {
-    const stat = byDate.get(row.date);
-    if (stat) stat.clips = row.clips;
+  const clipCounts = countTimestampsByLocalDate(db, 'clips', bounds);
+  for (const [date, clips] of clipCounts) {
+    const stat = byDate.get(date);
+    if (stat) stat.clips = clips;
   }
 
   return Array.from(byDate.values());

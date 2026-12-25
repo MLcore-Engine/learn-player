@@ -81,7 +81,7 @@ function buildCommand({ inputPath, partialPath, info, strategy, encoder }) {
     if (encoder === 'h264_videotoolbox') {
       command.outputOptions(['-profile:v', 'high', '-b:v', `${hardwareBitrateK(info)}k`]);
     } else {
-      command.outputOptions(['-preset', 'veryfast', '-crf', '28', '-profile:v', 'high', '-threads', '0']);
+      command.outputOptions(['-preset', 'veryfast', '-crf', '20', '-profile:v', 'high', '-threads', '0']);
     }
     if (info?.hasAudio || !info?.streams) {
       command.outputOptions(['-c:a', 'aac', '-b:a', `${audioBitrateK(info)}k`]);

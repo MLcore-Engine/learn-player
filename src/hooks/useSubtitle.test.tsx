@@ -47,8 +47,10 @@ it('shows English-only subtitles by default and restores the raw bilingual cues 
 
   expect(result.current.languageMode).toBe('english');
   expect(result.current.subtitles).toEqual([{ start: 1, end: 2, text: 'Hello.' }]);
+  expect(result.current.rawSubtitles).toEqual(raw);
 
   act(() => result.current.setLanguageMode('bilingual'));
   expect(result.current.subtitles).toEqual(raw);
+  expect(result.current.rawSubtitles).toEqual(raw);
   expect(localStorage.getItem('lep.subtitleLanguageMode')).toBe('bilingual');
 });

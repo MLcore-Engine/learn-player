@@ -12,11 +12,22 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  # Reuse the exact pull-request/CI gate so a release cannot bypass typecheck,
+  # renderer/main tests, version checks, or build-output verification.
+  quality:
+    name: Release quality gate
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build (${{ matrix.os }})
+    needs: quality
     strategy:
       fail-fast: false
       matrix:
@@ -52,58 +63,78 @@ jobs:
               dist/*.blockmap
               dist/latest*.yml
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (github.event_name == 'workflow_dispatch' && inputs.tag) || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ startsWith(github.ref, 'refs/tags/') && github.ref || (github.event_name == 'workflow_dispatch' && inputs.tag) || github.ref }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
-      # 跳过 postinstall 里的 `npm prune --production`（它会把 electron-builder
-      # 等 devDeps 全删掉，导致后续打包脚本找不到工具）。
+      # postinstall only rebuilds Electron native dependencies; it no longer
+      # prunes electron-builder and the rest of devDependencies.
       - name: Install dependencies
-        run: npm ci --ignore-scripts
+        run: npm ci
+
+      - name: Verify build dependencies remain installed
+        run: npm ls electron-builder react-scripts typescript --depth=0
 
       - name: Rebuild native modules for Electron
         run: |
-          npx electron-builder install-app-deps
-          # Force the SQLite module to the Electron ABI even when a stale
-          # Node-ABI binary is already present in the local npm cache.
-          npx electron-rebuild -f -w better-sqlite3
+          npx --no-install electron-rebuild -f -w better-sqlite3
+
+      - name: Verify release metadata and tag
+        run: npm run verify:release
 
       - name: Build for ${{ matrix.label }}
         run: npm run build:${{ matrix.target }} -- ${{ matrix.arch_arg }}
         env:
-          # CRA (react-scripts) 在 CI=true 时把 ESLint warning 当 error。
-          # 本地 dev/打包时 CI 默认未设，行为是允许 warning。
-          # 这里强制 false，让 CI 跟本地一致 —— 否则一个无害的
-          # react-hooks/exhaustive-deps 警告就让整个构建挂掉。
+          # CRA (react-scripts) treats warnings as errors when CI=true; keep the
+          # local/package build behavior for known non-fatal hook warnings.
           CI: false
-          # electron-builder 需要 GH_TOKEN 才能 publish，但我们用单独的 release job 上传，
-          # 这里设 never 防止它意外尝试上传到 release。
+          # The separate release job uploads artifacts, so never let
+          # electron-builder publish from the matrix build.
           ELECTRON_BUILDER_PUBLISH: never
+
+      - name: Verify packaged app.asar and update manifest
+        run: npm run verify:release -- --dist dist
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name }}
-          # 必须带上 latest*.yml —— electron-updater 靠它定位最新版，
-          # 少了它 App 内自动更新会 404（Cannot find latest-mac.yml）。
+          # latest*.yml is required by electron-updater to locate releases.
           path: ${{ matrix.artifact_paths }}
           if-no-files-found: error
           retention-days: 30
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs:
+      - quality
+      - build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    env:
+      RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || (github.event_name == 'workflow_dispatch' && inputs.tag) || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ startsWith(github.ref, 'refs/tags/') && github.ref || (github.event_name == 'workflow_dispatch' && inputs.tag) || github.ref }}
+
+      - name: Verify release metadata and tag
+        run: node scripts/verify-release.js
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -116,7 +147,7 @@ jobs:
       - name: Setup Node.js for update metadata
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
 
       - name: Merge macOS update metadata

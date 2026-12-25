@@ -100,7 +100,7 @@ function readPlayerTime(player: Player): number | null {
 }
 
 export const ListeningProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const { playerRef } = useVideo();
+  const { playerRef, videoPath } = useVideo();
   const { subtitles } = useSubtitles();
   const [state, setState] = useState<ListeningState>(INITIAL_STATE);
   const stateRef = useRef<ListeningState>(INITIAL_STATE);
@@ -109,6 +109,7 @@ export const ListeningProvider: React.FC<{ children: ReactNode }> = ({ children 
   const previousActiveCueRef = useRef<SubtitleCue | null>(null);
   const previousTimeRef = useRef<number | null>(null);
   const boundPlayerRef = useRef<Player | null>(null);
+  const previousVideoPathRef = useRef<string | null | undefined>(videoPath);
 
   subtitlesRef.current = subtitles;
 
@@ -121,6 +122,19 @@ export const ListeningProvider: React.FC<{ children: ReactNode }> = ({ children 
     stateRef.current = next;
     setState(next);
   }, []);
+
+  // Playback controls belong to one media file. Reset every loop and
+  // auto-pause marker synchronously with a source change so an old A/B range
+  // can never seek the next video (or pause on an old subtitle cue).
+  useEffect(() => {
+    if (previousVideoPathRef.current === videoPath) return;
+    previousVideoPathRef.current = videoPath;
+    pausedCueRef.current = null;
+    previousActiveCueRef.current = null;
+    previousTimeRef.current = null;
+    stateRef.current = INITIAL_STATE;
+    setState(INITIAL_STATE);
+  }, [videoPath]);
 
   const handlePlay = useCallback((): void => {
     // A resumed sentence is eligible for auto-pause again, as is the next cue.

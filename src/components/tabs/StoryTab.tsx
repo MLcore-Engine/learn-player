@@ -64,6 +64,7 @@ export interface StoryTabProps {
   /** False while the summary workspace or one of its subpages is hidden. */
   active?: boolean;
   onBusyChange?: (busy: boolean) => void;
+  onLiveStoryChange?: (story: import('../../types/live').LiveStoryCard | null) => void;
 }
 
 type Phase = 'idle' | 'generatingText' | 'textReady' | 'generatingAudio' | 'audioReady' | 'error';
@@ -100,7 +101,8 @@ const StoryTab: React.FC<StoryTabProps> = ({
   selectedDate = formatLocalDate(),
   preselection = null,
   active = true,
-  onBusyChange
+  onBusyChange,
+  onLiveStoryChange
 }) => {
   const [vocabPool, setVocabPool] = useState<Highlight[]>([]);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -138,6 +140,13 @@ const StoryTab: React.FC<StoryTabProps> = ({
   const [vocabLoading, setVocabLoading] = useState(false);
   const [showTranslation, setShowTranslation] = useState(true);
   const [blind, setBlind] = useState(false);
+  useEffect(() => {
+    onLiveStoryChange?.(active && bodyEn ? {
+      title: blind ? '' : title, english: blind ? '' : bodyEn,
+      translation: blind || !showTranslation ? '' : bodyZh, blind
+    } : null);
+    return () => onLiveStoryChange?.(null);
+  }, [onLiveStoryChange, active, title, bodyEn, bodyZh, blind, showTranslation]);
   const [repeatAudio, setRepeatAudio] = useState(false);
   const [replaySpeed, setReplaySpeed] = useState(1);
   const audioRef = useRef<HTMLAudioElement | null>(null);

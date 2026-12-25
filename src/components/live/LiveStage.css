@@ -1,0 +1,480 @@
+.live-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: size;
+  background:
+    radial-gradient(ellipse at 18% 4%, rgba(53, 112, 108, 0.2), transparent 48%),
+    radial-gradient(ellipse at 88% 92%, rgba(22, 75, 77, 0.22), transparent 52%),
+    #0b1215;
+  color: #f3f7f6;
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.live-stage *,
+.live-stage *::before,
+.live-stage *::after {
+  box-sizing: border-box;
+}
+
+.live-stage [hidden] {
+  display: none !important;
+}
+
+.live-stage__frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(4px, 1cqh, 8px);
+  inline-size: min(100%, 56.25cqh);
+  max-block-size: 100%;
+  aspect-ratio: 9 / 16;
+  min-width: 0;
+  min-height: 0;
+  padding: 3% 3% 4%;
+  overflow: hidden;
+  container-type: inline-size;
+  background:
+    radial-gradient(ellipse at 8% 0%, rgba(57, 117, 111, 0.19), transparent 42%),
+    linear-gradient(168deg, #142126 0%, #101a1e 46%, #0c1518 100%);
+  box-shadow: 0 18px 70px rgba(0, 0, 0, 0.32);
+}
+
+.live-stage__frame[data-safe-margins="true"] {
+  /* 5% top, 12% bottom and 12% right of the 9:16 output; cqh is the
+     output height because the frame is height-constrained by its parent. */
+  padding-block-start: 5cqh;
+  padding-block-end: 12cqh;
+  padding-inline-start: 2.8125cqh;
+  padding-inline-end: 6.75cqh;
+}
+
+.live-stage__extras {
+  display: contents;
+}
+
+.live-stage__header {
+  order: 0;
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 0.65em;
+  min-width: 0;
+  padding-inline-end: 0.15em;
+}
+
+.live-stage__brand {
+  flex: none;
+  color: #a7e2d7;
+  font-size: clamp(12px, 4.4cqw, 25px);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: 0.12em;
+}
+
+.live-stage__tagline {
+  min-width: 0;
+  overflow: hidden;
+  color: #a7b8b8;
+  font-size: clamp(9px, 2.8cqw, 16px);
+  font-weight: 500;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-stage__video {
+  position: relative;
+  order: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  aspect-ratio: 16 / 9;
+  max-block-size: 42%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid rgba(167, 226, 215, 0.1);
+  border-radius: clamp(7px, 2.4cqw, 16px);
+  background: #05090a;
+}
+
+.live-stage__video > video,
+.live-stage__video video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.live-stage__video[aria-hidden="true"] {
+  visibility: hidden;
+}
+
+.live-stage[data-active="true"] .vjs-text-track-display,
+.live-stage[data-active="true"] .vjs-subs-caps-button,
+.live-stage[data-active="true"] .vjs-fullscreen-control,
+.live-stage[data-active="true"] .vjs-picture-in-picture-control {
+  display: none !important;
+}
+
+.live-stage__captions {
+  order: 2;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 9%;
+  max-block-size: 25%;
+  padding: 0.15em 0.1em;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(167, 226, 215, 0.28) transparent;
+}
+
+.live-stage__english,
+.live-stage__translation,
+.live-stage__explanation p,
+.live-stage__explanation h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.live-stage__english {
+  color: #ffffff;
+  font-size: clamp(16px, 4.8cqw, 30px);
+  font-weight: 650;
+  line-height: 1.42;
+  letter-spacing: -0.015em;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+}
+
+.live-stage__translation {
+  margin-block-start: 0.4em;
+  color: #c1d3d1;
+  font-size: clamp(13px, 3.65cqw, 22px);
+  line-height: 1.5;
+}
+
+.live-stage__word {
+  display: inline;
+  margin: 0;
+  padding: 0 0.035em;
+  border: 0;
+  border-radius: 0.18em;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.live-stage__word:hover {
+  background: rgba(167, 226, 215, 0.14);
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
+.live-stage__sentence-action {
+  display: block;
+  margin-block-start: 0.55em;
+  margin-inline-start: auto;
+  padding: 0.28em 0.7em;
+  border: 1px solid rgba(167, 226, 215, 0.24);
+  border-radius: 999px;
+  background: rgba(167, 226, 215, 0.06);
+  color: #b9ded7;
+  font: inherit;
+  font-size: clamp(9px, 2.55cqw, 14px);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.live-stage__explanation {
+  order: 3;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid rgba(167, 226, 215, 0.13);
+  border-radius: clamp(9px, 3cqw, 20px);
+  background: linear-gradient(145deg, rgba(31, 50, 54, 0.94), rgba(20, 34, 38, 0.96));
+  box-shadow: inset 0 1px rgba(255, 255, 255, 0.025);
+}
+
+.live-stage__card-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75em;
+  padding: 0.7em 0.9em 0.5em;
+  border-bottom: 1px solid rgba(167, 226, 215, 0.08);
+}
+
+.live-stage__card-header h2 {
+  margin: 0;
+  color: #a7e2d7;
+  font-size: clamp(10px, 2.8cqw, 16px);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+}
+
+.live-stage__card-header [role="status"] {
+  flex: none;
+  color: #8fa9a6;
+  font-size: clamp(8px, 2.25cqw, 12px);
+}
+
+.live-stage__explanation-body {
+  min-height: 0;
+  padding: 0.7em 0.9em 0.9em;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(167, 226, 215, 0.28) transparent;
+  color: #e4ecea;
+  font-size: clamp(11px, 3.35cqw, 19px);
+  line-height: 1.68;
+}
+
+.live-stage__explanation-body p + p,
+.live-stage__explanation-body p + ul,
+.live-stage__explanation-body p + ol,
+.live-stage__explanation-body ul + p,
+.live-stage__explanation-body ol + p {
+  margin-block-start: 0.7em;
+}
+
+.live-stage__explanation-body h3 {
+  margin-block-end: 0.35em;
+  color: #ffffff;
+  font-size: 1.08em;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.live-stage__explanation-body ul,
+.live-stage__explanation-body ol {
+  margin: 0.35em 0 0;
+  padding-inline-start: 1.25em;
+}
+
+.live-stage__explanation-body li + li {
+  margin-block-start: 0.25em;
+}
+
+.live-stage__explanation-body strong {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.live-stage__explanation-body code {
+  padding: 0.08em 0.3em;
+  border-radius: 0.3em;
+  background: rgba(0, 0, 0, 0.22);
+  color: #bce8df;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.live-stage__thinking {
+  color: #8fa9a6;
+}
+
+.live-stage__stats {
+  order: 4;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.2em 0.7em;
+  min-width: 0;
+  padding-block-start: 0.55em;
+  border-top: 1px solid rgba(167, 226, 215, 0.1);
+  color: #8fa5a3;
+  font-size: clamp(9px, 2.65cqw, 15px);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-stage__stats strong {
+  color: #dcebe8;
+  font-weight: 650;
+}
+
+.live-stage__camera {
+  position: absolute;
+  z-index: 2;
+  top: 5%;
+  inset-inline-end: 2.4%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3em;
+  inline-size: 19cqw;
+  aspect-ratio: 1;
+  padding: 0.4em;
+  border: 1px dashed rgba(167, 226, 215, 0.26);
+  border-radius: clamp(7px, 2.5cqw, 16px);
+  background: rgba(12, 21, 24, 0.84);
+  color: #819996;
+  font-size: clamp(7px, 2.1cqw, 11px);
+  line-height: 1.2;
+  text-align: center;
+  pointer-events: none;
+}
+
+.live-stage__frame[data-safe-margins="false"] .live-stage__camera {
+  top: 3%;
+  inset-inline-end: 2%;
+}
+
+.live-stage__camera svg {
+  inline-size: 38%;
+  block-size: 38%;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.5;
+}
+
+.live-stage__frame:has(.live-stage__camera) .live-stage__header {
+  padding-inline-end: 21cqw;
+}
+
+.live-stage__privacy {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8%;
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(38, 70, 72, 0.32), transparent 55%),
+    #101a1e;
+  color: #dce8e5;
+  text-align: center;
+}
+
+.live-stage__privacy-mark {
+  display: grid;
+  place-items: center;
+  inline-size: clamp(38px, 13cqw, 70px);
+  aspect-ratio: 1;
+  margin-block-end: 1em;
+  border: 1px solid rgba(167, 226, 215, 0.18);
+  border-radius: 50%;
+  color: #8fb9b1;
+  font-size: clamp(15px, 5cqw, 26px);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.live-stage__privacy p {
+  margin: 0;
+  font-size: clamp(15px, 4.5cqw, 25px);
+  font-weight: 650;
+}
+
+.live-stage__privacy > span:last-child {
+  margin-block-start: 0.6em;
+  color: #8fa5a3;
+  font-size: clamp(11px, 3.1cqw, 17px);
+}
+
+/* Desktop is the exact same mounted video surface, with no portrait chrome. */
+.live-stage[data-active="false"] .live-stage__frame {
+  inline-size: 100%;
+  block-size: 100%;
+  aspect-ratio: auto;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.live-stage[data-active="false"] .live-stage__video {
+  flex: 1 1 0;
+  aspect-ratio: auto;
+  max-block-size: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.live-stage__word:focus-visible,
+.live-stage__sentence-action:focus-visible,
+.live-stage__explanation-body:focus-visible {
+  outline: 2px solid #a7e2d7;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-stage *,
+  .live-stage *::before,
+  .live-stage *::after {
+    scroll-behavior: auto !important;
+    transition: none !important;
+  }
+}
+
+.live-output__connection {
+  position: absolute; inset: 0; z-index: 10; display: grid; place-items: center;
+  color: #a7e2d7; background: #101a1e; font-size: clamp(16px, 4.5vw, 48px);
+  font-weight: 650; text-align: center;
+}
+.live-output__media-error {
+  position: absolute; z-index: 10; top: 18%; left: 6%; right: 6%;
+  padding: 1em; color: #fff; background: #432d2d; text-align: center; border-radius: 8px;
+  font-size: clamp(12px, 3.5vw, 36px);
+}
+.live-output__debug {
+  position: absolute; z-index: 15; bottom: 2%; left: 4%; right: 4%;
+  color: #b6f5d3; background: rgba(8, 17, 20, .96);
+  padding: .65em; margin: 0; white-space: pre-wrap; font: 600 clamp(10px, 2.7vw, 28px)/1.35 monospace;
+}
+
+
+/* A camera reservation is a dedicated slot, never an overlay hiding the
+   lesson video or its captions. */
+.live-stage__camera {
+  position: static;
+  order: 5;
+  align-self: flex-end;
+  flex: none;
+  inline-size: 18cqw;
+  aspect-ratio: 4 / 3;
+}
+.live-stage__frame:has(.live-stage__camera) .live-stage__header {
+  padding-inline-end: 0;
+}
+
+/* Picture-in-picture is constrained to the video slot itself, so it cannot
+   overlap captions, the explanation card, or platform safe areas. */
+.live-stage__video > .live-stage__camera[data-layout="pip"] {
+  position: absolute;
+  z-index: 2;
+  top: 4%;
+  inset-inline-end: 4%;
+  align-self: auto;
+  inline-size: 24%;
+  aspect-ratio: 4 / 3;
+  background: rgba(12, 21, 24, 0.88);
+}

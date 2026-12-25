@@ -17,12 +17,13 @@ export interface VideoContainerProps {
   onSubtitlesChange?: (hasSubtitles: boolean) => void;
   onSelectVideo: () => void;
   dictationActive?: boolean;
+  portrait?: boolean;
 }
 
 /**
  * 视频容器组件 —— 管理视频播放相关的状态和逻辑
  */
-const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubtitleSelect, onSubtitleTextSelect, onSubtitlesChange, onSelectVideo, dictationActive = false }) => {
+const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubtitleSelect, onSubtitleTextSelect, onSubtitlesChange, onSelectVideo, dictationActive = false, portrait = false }) => {
   const {
     videoPath,
     videoRef,
@@ -65,7 +66,7 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
   }, [dictationActive, playerRef]);
 
   const handleSubtitleTextSelection = useCallback((event: React.MouseEvent<HTMLDivElement> | React.KeyboardEvent<HTMLDivElement>): void => {
-    if (dictationActive) return;
+    if (dictationActive || portrait) return;
     const selection = window.getSelection();
     const area = videoAreaRef.current;
     if (!area) return;
@@ -114,7 +115,7 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
       y: rect.bottom,
       resumePlayback
     });
-  }, [dictationActive, playerRef, subtitles, videoRef]);
+  }, [dictationActive, portrait, playerRef, subtitles, videoRef]);
 
   const handleSubtitleSelect = useCallback(
     (text: string, startTime: number): void => {
@@ -192,8 +193,10 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
   if (!videoPath) {
     return (
       <div
+        data-live-desktop
         style={{
           flex: 1,
+          height: '100%',
           minWidth: 0,
           backgroundColor: '#000',
           display: 'flex',
@@ -225,7 +228,7 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
           >
             选择视频文件
           </button>
-          <RecentVideos />
+          {!portrait && <RecentVideos />}
         </div>
       </div>
     );
@@ -233,8 +236,10 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
 
   return (
     <div
+      data-live-desktop
       style={{
         flex: 1,
+        height: '100%',
         minWidth: 0,
         backgroundColor: '#000',
         display: 'flex',
@@ -256,12 +261,12 @@ const VideoContainer = React.memo<VideoContainerProps>(({ onPlayerReady, onSubti
           subtitles={subtitles}
           isConverting={isConverting}
           onConversionStateChange={setIsConverting}
+          hideSubtitles={portrait}
         />
 
-        <VideoConversionProgress
-          isVisible={isConverting}
-          videoPath={videoPath}
-        />
+        {portrait ? (isConverting && <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', color: '#dcebed', background: '#101a1e' }}>视频准备中…</div>) : (
+          <VideoConversionProgress isVisible={isConverting} videoPath={videoPath} />
+        )}
         </div>
         {dictationActive && (
           <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', color: '#c8d9da', textAlign: 'center', background: '#152324' }}>

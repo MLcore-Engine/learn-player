@@ -55,6 +55,7 @@ type FakePlayer = ReturnType<typeof createFakePlayer>;
 
 let fakePlayer: FakePlayer;
 let playerRef: { current: Player | null };
+let mockVideoPath: string | null;
 
 const wrapper = ({ children }: { children: ReactNode }) => (
   <ListeningProvider>{children}</ListeningProvider>
@@ -72,13 +73,16 @@ describe('ListeningContext', () => {
     jest.clearAllMocks();
     fakePlayer = createFakePlayer();
     playerRef = { current: fakePlayer as unknown as Player };
+    mockVideoPath = '/video-a.mp4';
     mockedUseVideo.mockReturnValue({
       playerRef,
+      videoPath: mockVideoPath,
       videoRef: { current: null },
       jumpToTime: jest.fn()
     } as unknown as ReturnType<typeof useVideo>);
     mockedUseSubtitles.mockReturnValue({
       subtitles: cues,
+      rawSubtitles: cues,
       loading: false,
       error: null,
       selectAndLoadSubtitle: jest.fn(async () => true),
@@ -310,6 +314,39 @@ describe('ListeningContext', () => {
     unmount();
     expect(jest.getTimerCount()).toBe(0);
     expect(fakePlayer.off).toHaveBeenCalledWith('play', playHandler);
+  });
+
+  it('resets A/B loop, sentence loop, auto-pause and loop limits when the video changes', () => {
+    const { result, rerender } = renderHook(() => useListening(), { wrapper });
+    act(() => result.current.playSegment(0, 2));
+    act(() => result.current.cycleLoopCount());
+    act(() => result.current.toggleAutoPause());
+    fakePlayer.setTime(1.99);
+    advance();
+    expect(result.current.mode).toBe('ab');
+    expect(result.current.aPoint).toBe(0);
+    expect(result.current.loopCount).toBe(3);
+
+    mockVideoPath = '/video-b.mp4';
+    mockedUseVideo.mockReturnValue({
+      playerRef,
+      videoPath: mockVideoPath,
+      videoRef: { current: null },
+      jumpToTime: jest.fn()
+    } as unknown as ReturnType<typeof useVideo>);
+    rerender();
+
+    expect(result.current).toMatchObject({
+      mode: 'off',
+      aPoint: null,
+      bPoint: null,
+      autoPause: false,
+      loopCount: 0,
+      loopsDone: 0,
+      segment: null,
+      activeCue: null
+    });
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('is safe when no player is available', () => {

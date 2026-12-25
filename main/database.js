@@ -267,7 +267,9 @@ function initializeDatabase(db) {
       CREATE INDEX IF NOT EXISTS idx_learning_events_started_at ON learning_events(started_at);
       CREATE INDEX IF NOT EXISTS idx_video_progress_last_watched ON video_progress(last_watched DESC);
       CREATE INDEX IF NOT EXISTS idx_clips_status_review ON clips(status, next_review);
+      CREATE INDEX IF NOT EXISTS idx_clips_created_at ON clips(created_at);
       CREATE INDEX IF NOT EXISTS idx_study_plans_status ON study_plans(status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_study_plans_status_created_id ON study_plans(status, created_at DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_stories_created_at ON stories(created_at DESC);
     `);
 

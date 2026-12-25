@@ -11,6 +11,7 @@ const mockedUseSubtitle = useSubtitle as jest.MockedFunction<typeof useSubtitle>
 
 const subtitleState = {
   subtitles: [{ start: 1, end: 2, text: 'Hello' }],
+  rawSubtitles: [{ start: 1, end: 2, text: 'Hello\n你好' }],
   loading: false,
   error: null,
   selectAndLoadSubtitle: jest.fn(async () => true),
@@ -34,6 +35,7 @@ describe('SubtitleContext', () => {
 
     expect(mockedUseSubtitle).toHaveBeenCalledTimes(1);
     expect(result.current.subtitles).toBe(subtitleState.subtitles);
+    expect(result.current.rawSubtitles).toBe(subtitleState.rawSubtitles);
     expect(result.current.loading).toBe(false);
     expect(result.current.error).toBeNull();
     expect(result.current.selectAndLoadSubtitle).toBe(subtitleState.selectAndLoadSubtitle);

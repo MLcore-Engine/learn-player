@@ -6,6 +6,7 @@ import HighlightCard from '../HighlightCard';
 import { getDueHighlights, submitReview } from '../../services/highlightService';
 import { ipcClient } from '../../services/ipcClient';
 import type { Highlight, HighlightsStats, ReviewQuality } from '../../types/highlight';
+import type { LiveReviewCard } from '../../types/live';
 
 type Phase = 'loading' | 'reviewing' | 'empty' | 'done' | 'error';
 
@@ -14,12 +15,13 @@ const BATCH_SIZE = 20;
 export interface ReviewTabProps {
   onBackToSubtitle?: () => void;
   onOpenStudy?: () => void;
+  onLiveCardChange?: (card: LiveReviewCard | null) => void;
 }
 
 /**
  * 复习 Tab —— 每批加载 20 张，评分成功后才推进，直到真实到期队列为空。
  */
-const ReviewTab: React.FC<ReviewTabProps> = ({ onBackToSubtitle, onOpenStudy }) => {
+const ReviewTab: React.FC<ReviewTabProps> = ({ onBackToSubtitle, onOpenStudy, onLiveCardChange }) => {
   const [phase, setPhase] = useState<Phase>('loading');
   const [cards, setCards] = useState<Highlight[]>([]);
   const [index, setIndex] = useState<number>(0);
@@ -198,7 +200,7 @@ const ReviewTab: React.FC<ReviewTabProps> = ({ onBackToSubtitle, onOpenStudy }) 
             {submitting && <Typography variant="caption" color="primary.main">保存评分中…</Typography>}
           </Stack>
           {reviewError && <Alert severity="error">{reviewError}</Alert>}
-          <HighlightCard key={current.id} highlight={current} onReviewed={handleReviewed} disabled={submitting} />
+          <HighlightCard key={current.id} highlight={current} onReviewed={handleReviewed} disabled={submitting} onLiveCardChange={onLiveCardChange} />
         </>
       );
     }
