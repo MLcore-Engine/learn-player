@@ -30,7 +30,7 @@ it('returns an existing converted file even when that single file exceeds the ca
   const stat = jest.spyOn(fs.promises, 'stat').mockImplementation(async (...args) => {
     const result = await originalStat(...args);
     if (String(args[0]).startsWith(path.join(directory, 'converted-videos')) && String(args[0]).endsWith('.mp4')) {
-      return { size: 2 * 1024 * 1024 * 1024, mtimeMs: result.mtimeMs, isDirectory: () => false };
+      return { size: 2 * 1024 * 1024 * 1024, mtimeMs: result.mtimeMs, isFile: () => true, isDirectory: () => false };
     }
     return result;
   });

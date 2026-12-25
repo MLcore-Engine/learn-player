@@ -16,7 +16,7 @@ describe('sentence audio boundaries', () => {
       execFileSync(ffmpegPath, [
         '-hide_banner', '-loglevel', 'error',
         '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2.7',
-        '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=0.8',
+        '-t', '0.8', '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono',
         '-f', 'lavfi', '-i', 'sine=frequency=880:duration=1',
         '-filter_complex', '[0:a][1:a][2:a]concat=n=3:v=0:a=1', source
       ]);
