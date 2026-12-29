@@ -19,10 +19,9 @@
     "build:electron": "npm run build:web && node scripts/prepare-build.js",
     "clean": "node scripts/prepare-build.js --clean",
     "prebuild": "npm run clean",
-    "build:mac": "npm run package -- --mac",
-    "build:win": "npm run package -- --win",
-    "build:linux": "npm run package -- --linux",
-    "build:all": "npm run package -- --mac --win --linux",
+    "build:mac": "npm run package -- --mac --arm64",
+    "build:win": "npm run package -- --win --x64",
+    "build:all": "npm run package -- --mac --win",
     "analyze": "source-map-explorer 'build/static/js/*.js'",
     "build:analyze": "GENERATE_SOURCEMAP=true npm run build && npm run analyze",
     "test": "react-app-rewired test",
@@ -153,13 +152,6 @@
     },
     "portable": {
       "artifactName": "LEP-${version}.${ext}"
-    },
-    "linux": {
-      "icon": "assets/icon-512.png",
-      "target": [
-        "AppImage",
-        "deb"
-      ]
     }
   },
   "eslintConfig": {

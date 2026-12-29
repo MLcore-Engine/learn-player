@@ -34,7 +34,6 @@ jobs:
         include:
           - os: macos-latest
             target: mac
-            arch_arg: '--arm64'
             artifact_name: macos-arm64
             label: 'macOS arm64'
             artifact_paths: |
@@ -42,20 +41,8 @@ jobs:
               dist/*.zip
               dist/*.blockmap
               dist/latest*.yml
-          # Intel Mac：使用当前受支持的 Intel Runner。
-          - os: macos-15-intel
-            target: mac
-            arch_arg: '--x64'
-            artifact_name: macos-x64
-            label: 'macOS x64 (Intel)'
-            artifact_paths: |
-              dist/*.dmg
-              dist/*.zip
-              dist/*.blockmap
-              dist/latest*.yml
           - os: windows-latest
             target: win
-            arch_arg: '--x64'
             artifact_name: windows-x64
             label: 'Windows x64'
             artifact_paths: |
@@ -94,7 +81,7 @@ jobs:
         run: npm run verify:release
 
       - name: Build for ${{ matrix.label }}
-        run: npm run build:${{ matrix.target }} -- ${{ matrix.arch_arg }}
+        run: npm run build:${{ matrix.target }}
         env:
           # CRA (react-scripts) treats warnings as errors when CI=true; keep the
           # local/package build behavior for known non-fatal hook warnings.
@@ -144,17 +131,6 @@ jobs:
       - name: List artifacts
         run: find artifacts -type f -printf '%p  %s bytes\n'
 
-      - name: Setup Node.js for update metadata
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Merge macOS update metadata
-        run: |
-          npm ci --ignore-scripts
-          node scripts/merge-mac-update-metadata.js artifacts
-
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -166,6 +142,6 @@ jobs:
             artifacts/**/*.exe
             artifacts/**/*.zip
             artifacts/**/*.blockmap
-            artifacts/latest-mac.yml
+            artifacts/macos-arm64/latest-mac.yml
             artifacts/windows-x64/latest*.yml
           fail_on_unmatched_files: true

@@ -184,6 +184,25 @@ describe('LEP 1.4.1 release delivery', () => {
     }
   });
 
+  test('limits official releases to macOS arm64 and Windows x64', () => {
+    const pkg = readJson('package.json');
+    const release = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
+
+    expect(pkg.scripts['build:linux']).toBeUndefined();
+    expect(pkg.scripts['build:all']).not.toContain('--linux');
+    expect(pkg.build.linux).toBeUndefined();
+    expect(pkg.scripts['build:mac']).toContain('--arm64');
+    expect(pkg.scripts['build:win']).toContain('--x64');
+
+    expect(release).toContain('macos-latest');
+    expect(release).toContain('windows-latest');
+    expect(release).not.toContain('macos-15-intel');
+    expect(release).not.toContain('macos-x64');
+    expect(release).not.toMatch(/\blinux\b/i);
+    expect(release).not.toContain('merge-mac-update-metadata.js');
+    expect(release).toContain('artifacts/macos-arm64/latest-mac.yml');
+  });
+
   test('gates release packaging on reusable CI tests and artifact verification', () => {
     const ci = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
     const release = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');

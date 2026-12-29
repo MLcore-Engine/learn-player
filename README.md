@@ -78,7 +78,7 @@
 - 观众端同步已修复停止快照后的倒退跳帧，并改为更平滑的倍率追赶（800ms 偏差约 4 秒收敛到 100ms 内）；连接超时会暂停并遮蔽画面，恢复后自动对齐。桌面字幕、直播字幕和单句精听共用同一套双语解析与有效时间逻辑，切换视频会清空旧的 A/B 循环、单句和自动暂停状态。
 - 直播画质与流畅度排查：优先使用浏览器源 1080×1920、30 FPS，OBS 画布与实际输出同为 1080×1920，保持 100% 比例、不二次缩放；确认 OBS 浏览器源硬件加速可用，先仅启用一种 LEP 输出，避免同时解码/采集多个窗口。当前 1.4.1 仍为各输出端独立解码，单次解码共享视频帧方案尚未启用，需要单独做性能对比和真实直播验证。横版视频只占竖屏画面的一部分，不会凭空变成 1080p 全屏。视频源低分辨率、OBS 编码码率/网络及直播平台二次压缩均可能造成模糊。
 - 本机诊断：临时在 OBS 浏览器源 URL 末尾增加 `?debug=1`，画面显示实际解码/渲染分辨率、同步偏差、校正跳转次数、缓冲长度和 Chromium 累计/丢帧数。正式直播前移除该参数；指标只反映 LEP 镜像播放，不反映 OBS 编码、网络或平台掉帧。视频需重新转码时采用 H.264 CRF 20（原 CRF 28），已有旧质量缓存会重新生成，兼容的原始视频/无损封装不转码。
-- 快捷键（macOS 使用 Command，Windows/Linux 使用 Ctrl）：`Shift+L` 切换竖屏，`Shift+O` 切换输出窗口，`Shift+P` 隐藏直播画面。隐私模式只控制 LEP 视觉输出，OBS 音频需单独控制。
+- 快捷键（macOS 使用 Command，Windows 使用 Ctrl）：`Shift+L` 切换竖屏，`Shift+O` 切换输出窗口，`Shift+P` 隐藏直播画面。隐私模式只控制 LEP 视觉输出，OBS 音频需单独控制。
 
 ### 生词本与收藏
 - 任何一次 AI 解释都会自动入库，无需手动添加。
@@ -119,8 +119,9 @@
 | 平台 | 文件 |
 |---|---|
 | macOS（Apple Silicon / M1/M2/M3/M4） | `LEP-*-arm64.dmg` |
-| macOS（Intel） | `LEP-<版本号>.dmg` |
 | Windows 10/11 (x64) | `LEP-Setup-*.exe` |
+
+官方发布目前只提供 macOS Apple Silicon 与 Windows x64 安装包，不提供 Linux 或 Intel Mac 安装包。
 
 安装包内置对应平台的 FFmpeg，播放和视频格式转换无需另外安装 FFmpeg 或 ffprobe。各平台的安装包以 Releases 页实际提供的资产为准。
 
@@ -218,7 +219,7 @@ STEP_API_KEY=your_step_api_key_here
 ### 本地打包
 
 ```bash
-npm run build:mac    # 当前 Mac 架构（arm64 / x64）
+npm run build:mac    # macOS Apple Silicon（arm64）
 npm run build:win    # Windows（需在 Windows 上执行）
 ```
 
@@ -228,10 +229,9 @@ npm run build:win    # Windows（需在 Windows 上执行）
 
 仓库已配置 `.github/workflows/release.yml`：
 
-- 推一个 `v*` 开头的 tag，会在 3 个 Runner 上并行打包并自动创建 GitHub Release：
+- 推一个 `v*` 开头的 tag，会在 2 个 Runner 上并行打包并自动创建 GitHub Release：
   - `macos-latest` → `LEP-*-arm64.dmg`（Apple Silicon）
-  - `macos-15-intel` → `LEP-<版本号>.dmg`（Intel Mac）
-  - `windows-latest` → `LEP-Setup-*.exe`
+  - `windows-latest` → `LEP-Setup-*.exe`（Windows x64）
 - 也可以在 Actions 页手动触发（`workflow_dispatch`）。
 
 ```bash
@@ -240,8 +240,8 @@ git push github v1.3.0   # 触发自动构建 + 发布
 ```
 
 > **自动更新**：`package.json` 的 `build.publish` 已配置为 GitHub Provider，
-> electron-builder 会为每个平台生成 `latest-mac.yml` / `latest.yml`，
-> workflow 会将两个 macOS 架构的更新清单合并，并同时上传 Windows 更新清单和 blockmap 文件。App 启动后使用对应更新清单检查版本；手动上传本地构建时也应从同一构建上传对应的更新清单和 blockmap。
+> electron-builder 会为 macOS ARM64 生成 `latest-mac.yml`，为 Windows 生成 `latest.yml`，
+> workflow 会上传对应更新清单和 blockmap 文件。App 启动后使用对应更新清单检查版本；手动上传本地构建时也应从同一构建上传对应的更新清单和 blockmap。
 
 ---
 

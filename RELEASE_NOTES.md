@@ -44,7 +44,6 @@
 | 平台 | 安装包 |
 | --- | --- |
 | macOS Apple Silicon | `LEP-1.4.1-arm64.dmg` |
-| macOS Intel | `LEP-1.4.1.dmg` |
 | Windows x64 安装版 | `LEP-Setup-1.4.1.exe` |
 | Windows x64 便携版 | `LEP-1.4.1.exe` |
 
