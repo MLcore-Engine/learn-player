@@ -4,30 +4,7 @@ import { displayLiveText } from '../../utils/liveSnapshot';
 export type LiveCameraLayout = 'off' | 'reserve' | 'pip';
 export type LiveReviewRating = 'again' | 'hard' | 'good' | 'easy';
 
-export interface ProductCtaConfig {
-  brand?: string;
-  websiteLabel?: string;
-  websiteUrl?: string;
-  installLabel?: string;
-  installUrl?: string;
-  qrImageSrc?: string;
-  qrAlt?: string;
-  qrHint?: string;
-}
-
-export interface ResolvedProductCta {
-  brand: string;
-  websiteLabel: string;
-  websiteUrl: string;
-  installLabel: string;
-  installUrl: string;
-  qrImageSrc?: string;
-  qrAlt: string;
-  qrHint?: string;
-}
-
 export interface ProductLiveStageConfig {
-  cta?: ProductCtaConfig;
   camera?: {
     layout?: LiveCameraLayout;
     label?: string;
@@ -55,38 +32,6 @@ export const PRODUCT_FEATURE_LABELS: Record<LiveFeature, string> = {
   plan: '学习计划',
   summary: '学习总结与故事',
 };
-
-export const LEP_PRODUCT_URLS = {
-  github: 'https://github.com/MLcore-Engine/learn-player',
-  releases: 'https://github.com/MLcore-Engine/learn-player/releases/latest',
-} as const;
-
-export const DEFAULT_PRODUCT_CTA: ResolvedProductCta = {
-  brand: '体验 LEP',
-  websiteLabel: 'GitHub · MLcore-Engine/learn-player',
-  websiteUrl: LEP_PRODUCT_URLS.github,
-  installLabel: '下载安装 · Releases',
-  installUrl: LEP_PRODUCT_URLS.releases,
-  qrAlt: '产品二维码区域',
-  qrHint: '可配置真实二维码',
-};
-
-export function resolveProductCta(config?: ProductCtaConfig): ResolvedProductCta {
-  const websiteUrl = config?.websiteUrl?.trim() || DEFAULT_PRODUCT_CTA.websiteUrl;
-  const installUrl = config?.installUrl?.trim() || DEFAULT_PRODUCT_CTA.installUrl;
-  const customWebsite = Boolean(config?.websiteUrl?.trim());
-  const customInstall = Boolean(config?.installUrl?.trim());
-  return {
-    brand: config?.brand?.trim() || DEFAULT_PRODUCT_CTA.brand,
-    websiteLabel: config?.websiteLabel?.trim() || (customWebsite ? '产品官网' : DEFAULT_PRODUCT_CTA.websiteLabel),
-    websiteUrl,
-    installLabel: config?.installLabel?.trim() || (customInstall ? '安装入口' : DEFAULT_PRODUCT_CTA.installLabel),
-    installUrl,
-    qrImageSrc: config?.qrImageSrc?.trim() || undefined,
-    qrAlt: config?.qrAlt?.trim() || DEFAULT_PRODUCT_CTA.qrAlt,
-    qrHint: config?.qrHint?.trim() || (config?.qrImageSrc?.trim() ? undefined : DEFAULT_PRODUCT_CTA.qrHint),
-  };
-}
 
 export function resolveCameraLayout(
   reserveCamera: boolean,

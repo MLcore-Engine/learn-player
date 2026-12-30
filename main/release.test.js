@@ -15,7 +15,7 @@ const {
 jest.setTimeout(30000);
 
 const ROOT = path.resolve(__dirname, '..');
-const EXPECTED_VERSION = '1.4.1';
+const EXPECTED_VERSION = '1.4.2';
 
 const LIVE_FILES = [
   'main.js',
@@ -33,8 +33,7 @@ const LIVE_FILES = [
   'src/components/live/LiveConsole.tsx',
   'src/utils/livePlayback.ts',
   'src/utils/liveSubtitles.ts',
-  'src/utils/bilingualSubtitle.ts',
-  'src/assets/lep-releases-qr.png'
+  'src/utils/bilingualSubtitle.ts'
 ];
 
 const CRITICAL_MAIN_FILES = [
@@ -62,10 +61,10 @@ function createAsarSource(root, { includeLiveServer = true } = {}) {
     writeFile(root, file, fs.readFileSync(path.join(ROOT, file)));
   }
   writeFile(root, 'build/index.html', '<!doctype html><html><body><div id="root"></div></body></html>');
-  writeFile(root, 'build/static/js/main.12345678.js', 'live-stage live-feature-panel data-live-output live-console product-stage__qr');
+  writeFile(root, 'build/static/js/main.12345678.js', 'live-stage live-feature-panel data-live-output live-console product-stage__camera');
 }
 
-describe('LEP 1.4.1 release delivery', () => {
+describe('LEP 1.4.2 release delivery', () => {
   test('keeps package, lockfile, mac bundle and app version aligned', () => {
     const pkg = readJson('package.json');
     const lock = readJson('package-lock.json');
@@ -73,7 +72,7 @@ describe('LEP 1.4.1 release delivery', () => {
     expect(pkg.version).toBe(EXPECTED_VERSION);
     expect(lock.version).toBe(pkg.version);
     expect(lock.packages[''].version).toBe(pkg.version);
-    expect(pkg.build.mac.bundleVersion).toMatch(/^1\.4\.1\.\d+$/);
+    expect(pkg.build.mac.bundleVersion).toMatch(/^1\.4\.2\.\d+$/);
     expect(Number(pkg.build.mac.bundleVersion.split('.')[3])).toBeGreaterThanOrEqual(1);
   });
 
@@ -95,20 +94,20 @@ describe('LEP 1.4.1 release delivery', () => {
     expect(scripts['prune-deps']).toBeUndefined();
   });
 
-  test('publishes 1.4.1 release notes without claiming unfinished live validation', () => {
+  test('publishes 1.4.2 release notes with livestream compliance cleanup', () => {
     const notes = fs.readFileSync(path.join(ROOT, 'RELEASE_NOTES.md'), 'utf8');
     const versions = [...notes.matchAll(/^##\s+LEP\s+v([^\s·]+)/gm)].map(match => match[1]);
     expect(versions[0]).toBe(EXPECTED_VERSION);
     expect(new Set(versions)).toEqual(new Set([EXPECTED_VERSION]));
     expect(notes).toContain('直播');
-    expect(notes).toContain('CRF 20');
-    expect(notes).toContain('postinstall');
-    expect(notes).toContain('尚未完成 OBS、抖音、小红书的真实直播端到端质量验证');
+    expect(notes).toContain('二维码');
+    expect(notes).toContain('站外导流');
+    expect(notes).toContain('1.4.2');
   });
 
   test('accepts only the matching release tag in release verification', () => {
-    expect(() => verifyRelease({ root: ROOT, tag: 'v1.4.1' })).not.toThrow();
-    expect(() => verifyRelease({ root: ROOT, tag: 'v1.4.0' })).toThrow(/does not match package version/);
+    expect(() => verifyRelease({ root: ROOT, tag: 'v1.4.2' })).not.toThrow();
+    expect(() => verifyRelease({ root: ROOT, tag: 'v1.4.1' })).toThrow(/does not match package version/);
   });
 
   test('clean removes only generated build and dist directories', () => {
@@ -134,7 +133,7 @@ describe('LEP 1.4.1 release delivery', () => {
       fs.writeFileSync(path.join(buildDir, 'index.html'), '<!doctype html><html></html>');
       fs.writeFileSync(
         path.join(buildDir, 'static', 'js', 'main.12345678.js'),
-        'live-stage live-feature-panel data-live-output live-console product-stage__qr'
+        'live-stage live-feature-panel data-live-output live-console product-stage__camera'
       );
       prepareBuild({ root: ROOT, buildDir });
 
@@ -171,7 +170,7 @@ describe('LEP 1.4.1 release delivery', () => {
 
       writeFile(distDir, 'latest-mac.yml', 'version: 1.4.0\nfiles: []\n');
       expect(() => verifyDist({ root: sourceRoot, distDir, version: EXPECTED_VERSION }))
-        .toThrow(/does not declare version 1\.4\.1/);
+        .toThrow(/does not declare version 1\.4\.2/);
 
       const incompleteRoot = path.join(tempRoot, 'incomplete');
       const incompleteAsar = path.join(tempRoot, 'incomplete.asar');

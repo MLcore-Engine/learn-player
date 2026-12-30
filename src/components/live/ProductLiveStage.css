@@ -601,79 +601,9 @@
 .product-stage__footer {
   flex: none;
   display: flex;
-  gap: 1.4cqw;
+  justify-content: flex-end;
   align-items: stretch;
   min-width: 0;
-}
-.product-stage__cta {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 1.4cqw;
-  padding: 1.2cqw 1.4cqw;
-  border: 0.14cqw solid rgba(145, 241, 195, 0.16);
-  border-radius: 1.3cqw;
-  background: rgba(15, 35, 31, 0.8);
-}
-.product-stage__cta-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25cqw;
-  min-width: 0;
-}
-.product-stage__cta-copy strong {
-  color: #91f1c3;
-  font-size: 3.9cqw;
-  line-height: 1.1;
-  font-weight: 800;
-}
-.product-stage__cta-copy span {
-  color: #d7e7df;
-  font-size: 2.65cqw;
-  line-height: 1.2;
-  overflow-wrap: anywhere;
-}
-.product-stage__cta-copy span + span {
-  color: #b5d4c9;
-}
-.product-stage__qr {
-  display: grid;
-  place-items: center;
-  inline-size: 9.5cqw;
-  block-size: 9.5cqw;
-  flex: none;
-  overflow: hidden;
-  border-radius: 0.8cqw;
-  background: #eef7f3;
-}
-.product-stage__qr img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-.product-stage__qr--placeholder {
-  grid-template-rows: minmax(0, 1fr) auto;
-  gap: 0.2cqw;
-  padding: 0.55cqw;
-  background: #d8ebe4;
-  color: #17362e;
-}
-.product-stage__qr--placeholder svg {
-  width: 100%;
-  height: 100%;
-  fill: #17362e;
-}
-.product-stage__qr--placeholder span {
-  display: block;
-  max-width: 100%;
-  font-size: 1.55cqw;
-  font-weight: 700;
-  line-height: 1.05;
-  text-align: center;
-  overflow-wrap: anywhere;
 }
 .product-stage__camera {
   width: 21cqw;

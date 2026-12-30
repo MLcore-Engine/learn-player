@@ -15,16 +15,18 @@ const snapshot = (value: Partial<LiveSnapshot> = {}): LiveSnapshot => ({
 });
 
 describe('ProductLiveStage', () => {
-  it('shows actual subtitles, product identity, a labelled tour, CTA and no audience controls', () => {
-    render(<ProductLiveStage snapshot={snapshot()} video={video} />);
+  it('shows actual subtitles, product identity, a labelled tour and no audience controls', () => {
+    const { container } = render(<ProductLiveStage snapshot={snapshot()} video={video} />);
     expect(screen.getByText('AI 英语学习播放器')).toBeVisible();
     expect(screen.getByText('I could not agree more.')).toBeVisible();
     expect(screen.getByText('我完全同意。')).toBeVisible();
     expect(screen.getByText('功能导览 · 自动轮播')).toBeVisible();
     expect(screen.getByText('点击字幕，AI 即时讲解')).toBeVisible();
-    expect(screen.getByText('GitHub · MLcore-Engine/learn-player')).toBeVisible();
-    expect(screen.getByText('下载安装 · Releases')).toBeVisible();
-    expect(screen.getByRole('img', { name: 'LEP 产品下载二维码' })).toBeVisible();
+    expect(screen.queryByText('体验 LEP')).not.toBeInTheDocument();
+    expect(screen.queryByText('GitHub · MLcore-Engine/learn-player')).not.toBeInTheDocument();
+    expect(screen.queryByText('下载安装 · Releases')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('产品获取入口')).not.toBeInTheDocument();
+    expect(container.querySelector('.product-stage__cta, .product-stage__qr')).toBeNull();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 
@@ -123,7 +125,6 @@ describe('ProductLiveStage', () => {
     expect(screen.getByText('隐私模式 · 演示已暂停')).toBeVisible();
     expect(screen.queryByText('Actual question')).not.toBeInTheDocument();
     expect(screen.queryByText('我完全同意。')).not.toBeInTheDocument();
-    expect(screen.queryByText('GitHub · MLcore-Engine/learn-player')).not.toBeInTheDocument();
     expect(screen.getByLabelText('直播视频区域')).toHaveAttribute('aria-hidden', 'true');
   });
 
@@ -241,25 +242,12 @@ describe('ProductLiveStage', () => {
     expect(screen.getByRole('img', { name: '主播摄像头预留区域' })).toBeVisible();
   });
 
-  it('supports configurable CTA entries and safe camera layouts without camera access', () => {
+  it('supports safe camera layouts without camera access', () => {
     const { container, rerender } = render(<ProductLiveStage snapshot={snapshot({
       settings: { ...DEFAULT_LIVE_SETTINGS, reserveCamera: true }
     })} video={video} config={{
-      cta: {
-        brand: '获取 LEP',
-        websiteLabel: 'LEP 产品官网',
-        websiteUrl: 'https://lep.example.com',
-        installLabel: '安装入口',
-        installUrl: 'https://lep.example.com/download',
-        qrImageSrc: 'data:image/svg+xml;base64,PHN2Zy8+',
-        qrAlt: 'LEP 产品二维码'
-      },
       camera: { layout: 'pip', label: '主播镜头', ariaLabel: '主播安全画中画区域' }
     }} />);
-    expect(screen.getByText('获取 LEP')).toBeVisible();
-    expect(screen.getByText('LEP 产品官网')).toBeVisible();
-    expect(screen.getByText('安装入口')).toBeVisible();
-    expect(screen.getByRole('img', { name: 'LEP 产品二维码' })).toBeVisible();
     const camera = screen.getByRole('img', { name: '主播安全画中画区域' });
     expect(camera).toHaveAttribute('data-layout', 'pip');
     expect(camera).toHaveTextContent('主播镜头');

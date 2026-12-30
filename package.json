@@ -1,6 +1,6 @@
 {
   "name": "lep",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "based on electron.js video player",
   "homepage": "./",
   "main": "main.js",
@@ -132,7 +132,7 @@
     "mac": {
       "category": "public.app-category.education",
       "icon": "assets/icon.icns",
-      "bundleVersion": "1.4.1.1",
+      "bundleVersion": "1.4.2.1",
       "target": [
         "dmg",
         "zip"

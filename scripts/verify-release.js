@@ -24,8 +24,7 @@ const REQUIRED_SOURCE_FILES = [
   'src/components/live/LiveConsole.tsx',
   'src/utils/livePlayback.ts',
   'src/utils/liveSubtitles.ts',
-  'src/utils/bilingualSubtitle.ts',
-  'src/assets/lep-releases-qr.png'
+  'src/utils/bilingualSubtitle.ts'
 ];
 
 const CRITICAL_MAIN_FILES = [
@@ -60,7 +59,7 @@ const LIVE_MAIN_MARKERS = {
   'main/services/liveBrowserServer.js': ['text/event-stream', 'liveBrowserToken']
 };
 
-const RENDERER_MARKERS = ['live-stage', 'live-feature-panel', 'data-live-output', 'live-console', 'product-stage__qr'];
+const RENDERER_MARKERS = ['live-stage', 'live-feature-panel', 'data-live-output', 'live-console', 'product-stage__camera'];
 const AUTO_INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare', 'prepack', 'postpack'];
 const SKIPPED_DIRECTORIES = new Set([
   '.git',

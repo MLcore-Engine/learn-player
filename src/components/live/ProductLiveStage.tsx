@@ -2,17 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { LiveFeature, LiveShowcase, LiveSnapshot } from '../../types/live';
 import { displayLiveText } from '../../utils/liveSnapshot';
 import { splitBilingualCue } from '../../utils/liveSubtitles';
-import releaseQrImage from '../../assets/lep-releases-qr.png';
 import {
   PRODUCT_FEATURE_LABELS,
   deriveSentencePlayback,
   parseExplanationSections,
   resolveCameraLayout,
-  resolveProductCta,
   splitPlanTasks,
   type LiveCameraLayout,
-  type ProductLiveStageConfig,
-  type ResolvedProductCta
+  type ProductLiveStageConfig
 } from './liveProductPresentation';
 import './ProductLiveStage.css';
 
@@ -379,19 +376,6 @@ function CameraSlot({ layout, config }: { layout: LiveCameraLayout; config?: Pro
   </div>;
 }
 
-function QrSlot({ cta }: { cta: ResolvedProductCta }) {
-  if (cta.qrImageSrc) {
-    return <div className="product-stage__qr"><img src={cta.qrImageSrc} alt={cta.qrAlt} /></div>;
-  }
-  return <div className="product-stage__qr product-stage__qr--placeholder" role="img" aria-label={`${cta.qrAlt}，${cta.qrHint || '可配置真实二维码'}`}>
-    <svg viewBox="0 0 21 21" aria-hidden="true" focusable="false">
-      <path d="M1 1h7v7H1zm2 2v3h3V3zM13 1h7v7h-7zm2 2v3h3V3zM1 13h7v7H1zm2 2v3h3v-3z" />
-      <path d="M10 2h1v2h-1zm0 4h2v1h-2zM9 8h2v2H9zm4 0h2v1h-2zm3 0h3v1h-3zM2 10h3v1H2zm5 0h1v3H7zm3 3h2v1h-2zm3 0h2v2h-2zm4 0h3v1h-3zm-8 3h2v1h-2zm4 0h2v3h-2zm3 1h2v2h-2z" />
-    </svg>
-    <span>{cta.qrHint || '二维码区域'}</span>
-  </div>;
-}
-
 export interface ProductLiveStageProps {
   snapshot: LiveSnapshot;
   video: React.ReactNode;
@@ -421,16 +405,6 @@ export default function ProductLiveStage({ snapshot, video, config }: ProductLiv
   const shownFeature: TourFeature = tour ? capability.id : feature as SpecificFeature;
   const english = displayLiveText(snapshot.english).trim();
   const translation = snapshot.settings.showTranslation ? displayLiveText(snapshot.translation).trim() : '';
-  const cta = useMemo(() => {
-    const resolved = resolveProductCta(config?.cta);
-    if (resolved.qrImageSrc) return resolved;
-    return {
-      ...resolved,
-      qrImageSrc: releaseQrImage,
-      qrAlt: config?.cta?.qrAlt?.trim() || 'LEP 产品下载二维码',
-      qrHint: undefined
-    };
-  }, [config?.cta]);
   const cameraLayout = resolveCameraLayout(
     snapshot.settings.reserveCamera,
     config?.camera?.layout,
@@ -476,17 +450,7 @@ export default function ProductLiveStage({ snapshot, video, config }: ProductLiv
               {TOUR.map((item, i) => <span key={item.id} data-current={i === tourIndex ? 'true' : 'false'} />)}
             </div>}
           </section>
-          <footer className="product-stage__footer">
-            <div className="product-stage__cta" aria-label="产品获取入口">
-              <QrSlot cta={cta} />
-              <div className="product-stage__cta-copy">
-                <strong>{cta.brand}</strong>
-                <span>{cta.websiteLabel}</span>
-                <span>{cta.installLabel}</span>
-              </div>
-            </div>
-            {cameraLayout === 'reserve' && cameraNode}
-          </footer>
+          {cameraLayout === 'reserve' && <footer className="product-stage__footer">{cameraNode}</footer>}
         </>}
       </div>
       {hidden && <div className="product-stage__privacy" role="status"><strong>LEP</strong><p>隐私模式 · 演示已暂停</p></div>}

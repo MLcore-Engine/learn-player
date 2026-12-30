@@ -4,7 +4,6 @@ import {
   formatPlaybackRate,
   parseExplanationSections,
   resolveCameraLayout,
-  resolveProductCta,
   splitPlanTasks
 } from './liveProductPresentation';
 
@@ -83,20 +82,11 @@ describe('liveProductPresentation', () => {
     expect(formatPlaybackRate(Number.NaN)).toBe('1×');
   });
 
-  it('derives concrete tasks, camera layout and configurable CTA entries', () => {
+  it('derives concrete tasks and camera layout', () => {
     expect(splitPlanTasks('1. 背 10 个词；2. 精听 3 句\n3. 复习错题')).toEqual(['背 10 个词', '精听 3 句', '复习错题']);
     expect(resolveCameraLayout(false)).toBe('off');
     expect(resolveCameraLayout(true)).toBe('reserve');
     expect(resolveCameraLayout(true, 'pip')).toBe('pip');
     expect(resolveCameraLayout(true, 'off')).toBe('off');
-
-    const cta = resolveProductCta({
-      websiteUrl: 'https://lep.example.com',
-      installUrl: 'https://lep.example.com/download',
-      qrImageSrc: 'data:image/svg+xml;base64,PHN2Zy8+'
-    });
-    expect(cta.websiteLabel).toBe('产品官网');
-    expect(cta.installLabel).toBe('安装入口');
-    expect(cta.qrImageSrc).toContain('data:image/svg+xml');
   });
 });
