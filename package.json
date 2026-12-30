@@ -1,6 +1,6 @@
 {
   "name": "lep",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "based on electron.js video player",
   "homepage": "./",
   "main": "main.js",
@@ -79,6 +79,7 @@
   },
   "build": {
     "extends": null,
+    "afterPack": "scripts/after-pack.js",
     "appId": "com.mlcore-engine.lep",
     "productName": "LEP",
     "publish": {
@@ -132,7 +133,7 @@
     "mac": {
       "category": "public.app-category.education",
       "icon": "assets/icon.icns",
-      "bundleVersion": "1.4.2.1",
+      "bundleVersion": "1.4.3.1",
       "target": [
         "dmg",
         "zip"

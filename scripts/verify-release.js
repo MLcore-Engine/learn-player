@@ -5,6 +5,7 @@
 // The asar-aware fs reports app.asar as a virtual directory and cannot stat it as a file.
 const fs = process.versions.electron ? require('original-fs') : require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -144,6 +145,53 @@ function walkFiles(directory, predicate = () => true) {
   };
   visit(directory);
   return result.sort();
+}
+
+function findMacAppBundles(directory) {
+  const apps = [];
+  const visit = dir => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (_) {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || SKIPPED_DIRECTORIES.has(entry.name)) continue;
+      const candidate = path.join(dir, entry.name);
+      if (entry.name.endsWith('.app')) {
+        apps.push(candidate);
+      } else {
+        visit(candidate);
+      }
+    }
+  };
+  visit(directory);
+  return apps.sort();
+}
+
+function verifyMacAppSignatures(distDir) {
+  const resolvedDist = path.resolve(distDir);
+  const apps = findMacAppBundles(resolvedDist);
+  if (process.platform !== 'darwin') {
+    return { verified: 0, apps: [], skipped: true };
+  }
+
+  for (const appPath of apps) {
+    const relative = path.relative(ROOT, appPath) || appPath;
+    const codeResources = path.join(appPath, 'Contents', '_CodeSignature', 'CodeResources');
+    assert(fs.existsSync(codeResources), `macOS app is missing code signature resources: ${relative}`);
+    const result = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath], {
+      encoding: 'utf8'
+    });
+    if (result.error) {
+      throw new Error(`Cannot verify macOS app signature for ${relative}: ${result.error.message}`);
+    }
+    assert(result.status === 0,
+      `macOS app signature verification failed for ${relative}: ${(result.stderr || result.stdout || '').trim()}`);
+  }
+
+  return { verified: apps.length, apps: apps.map(appPath => path.relative(ROOT, appPath)), skipped: false };
 }
 
 function assertLiveMainFiles(readFile, label) {
@@ -435,6 +483,9 @@ function runCli(argv = process.argv.slice(2)) {
       version: release.version,
       buildDir: buildDirectory
     });
+    if (process.platform === 'darwin') {
+      results.macSignatures = verifyMacAppSignatures(resolveWithinRoot(options.root, options.distDir));
+    }
   }
 
   console.log(`Release verification passed for LEP ${release.version} (mac bundleVersion ${release.bundleVersion}).`);
@@ -446,6 +497,9 @@ function runCli(argv = process.argv.slice(2)) {
   }
   if (results.dist) {
     console.log(`  dist: ${results.dist.asarFiles} app.asar file(s), ${results.dist.manifests.length} update manifest(s)`);
+  }
+  if (results.macSignatures) {
+    console.log(`  mac signatures: ${results.macSignatures.verified} app bundle(s) verified`);
   }
   return results;
 }
@@ -468,5 +522,6 @@ module.exports = {
   verifyAsar,
   verifyBuild,
   verifyDist,
+  verifyMacAppSignatures,
   verifyRelease
 };

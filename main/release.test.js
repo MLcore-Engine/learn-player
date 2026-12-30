@@ -4,18 +4,20 @@ const os = require('node:os');
 const path = require('node:path');
 const asar = require('@electron/asar');
 const { clean, prepareBuild } = require('../scripts/prepare-build');
+const { findAppBundle } = require('../scripts/after-pack');
 const {
   normalizeAsarEntry,
   verifyAsar,
   verifyBuild,
   verifyDist,
+  verifyMacAppSignatures,
   verifyRelease
 } = require('../scripts/verify-release');
 
 jest.setTimeout(30000);
 
 const ROOT = path.resolve(__dirname, '..');
-const EXPECTED_VERSION = '1.4.2';
+const EXPECTED_VERSION = '1.4.3';
 
 const LIVE_FILES = [
   'main.js',
@@ -64,7 +66,7 @@ function createAsarSource(root, { includeLiveServer = true } = {}) {
   writeFile(root, 'build/static/js/main.12345678.js', 'live-stage live-feature-panel data-live-output live-console product-stage__camera');
 }
 
-describe('LEP 1.4.2 release delivery', () => {
+describe('LEP 1.4.3 release delivery', () => {
   test('keeps package, lockfile, mac bundle and app version aligned', () => {
     const pkg = readJson('package.json');
     const lock = readJson('package-lock.json');
@@ -72,7 +74,7 @@ describe('LEP 1.4.2 release delivery', () => {
     expect(pkg.version).toBe(EXPECTED_VERSION);
     expect(lock.version).toBe(pkg.version);
     expect(lock.packages[''].version).toBe(pkg.version);
-    expect(pkg.build.mac.bundleVersion).toMatch(/^1\.4\.2\.\d+$/);
+    expect(pkg.build.mac.bundleVersion).toMatch(/^1\.4\.3\.\d+$/);
     expect(Number(pkg.build.mac.bundleVersion.split('.')[3])).toBeGreaterThanOrEqual(1);
   });
 
@@ -94,7 +96,7 @@ describe('LEP 1.4.2 release delivery', () => {
     expect(scripts['prune-deps']).toBeUndefined();
   });
 
-  test('publishes 1.4.2 release notes with livestream compliance cleanup', () => {
+  test('publishes 1.4.3 release notes with the macOS signing fix', () => {
     const notes = fs.readFileSync(path.join(ROOT, 'RELEASE_NOTES.md'), 'utf8');
     const versions = [...notes.matchAll(/^##\s+LEP\s+v([^\s·]+)/gm)].map(match => match[1]);
     expect(versions[0]).toBe(EXPECTED_VERSION);
@@ -102,11 +104,12 @@ describe('LEP 1.4.2 release delivery', () => {
     expect(notes).toContain('直播');
     expect(notes).toContain('二维码');
     expect(notes).toContain('站外导流');
-    expect(notes).toContain('1.4.2');
+    expect(notes).toContain('1.4.3');
+    expect(notes).toContain('签名');
   });
 
   test('accepts only the matching release tag in release verification', () => {
-    expect(() => verifyRelease({ root: ROOT, tag: 'v1.4.2' })).not.toThrow();
+    expect(() => verifyRelease({ root: ROOT, tag: 'v1.4.3' })).not.toThrow();
     expect(() => verifyRelease({ root: ROOT, tag: 'v1.4.1' })).toThrow(/does not match package version/);
   });
 
@@ -170,7 +173,7 @@ describe('LEP 1.4.2 release delivery', () => {
 
       writeFile(distDir, 'latest-mac.yml', 'version: 1.4.0\nfiles: []\n');
       expect(() => verifyDist({ root: sourceRoot, distDir, version: EXPECTED_VERSION }))
-        .toThrow(/does not declare version 1\.4\.2/);
+        .toThrow(/does not declare version 1\.4\.3/);
 
       const incompleteRoot = path.join(tempRoot, 'incomplete');
       const incompleteAsar = path.join(tempRoot, 'incomplete.asar');
@@ -216,6 +219,26 @@ describe('LEP 1.4.2 release delivery', () => {
     expect(release).toMatch(/uses: \.\/\.github\/workflows\/ci\.yml/);
     expect(release).toMatch(/needs:\s*quality/);
     expect(release).toMatch(/verify:release -- --dist dist/);
+  });
+
+  test('includes a macOS fallback signing hook and signature gate', () => {
+    const pkg = readJson('package.json');
+    expect(pkg.build.afterPack).toBe('scripts/after-pack.js');
+    expect(typeof verifyMacAppSignatures).toBe('function');
+
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lep-mac-sign-'));
+    try {
+      const appPath = path.join(tempRoot, 'mac-arm64', 'LEP.app');
+      fs.mkdirSync(appPath, { recursive: true });
+      expect(findAppBundle(path.dirname(appPath), 'LEP')).toBe(appPath);
+      if (process.platform === 'darwin') {
+        expect(() => verifyMacAppSignatures(tempRoot)).toThrow(/missing code signature resources/);
+      } else {
+        expect(verifyMacAppSignatures(tempRoot)).toMatchObject({ skipped: true, verified: 0 });
+      }
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
 
